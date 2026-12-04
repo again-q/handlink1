@@ -1,0 +1,58 @@
+{
+  "tip_offset": [
+    16.0,
+    0.0,
+    -238.0
+  ],
+  "tool_roll": 180.0,
+  "tool_pitch": 0.0,
+  "tool_yaw": 0.0,
+  "paper_z": 250.0,
+  "region_x": [
+    -320.0,
+    420.0
+  ],
+  "region_y": [
+    -480.0,
+    -180.0
+  ],
+  "canvas_top_is_far": false,
+  "mirror_x": false,
+  "mirror_y": false,
+  "max_step_mm": 15.0,
+  "tip_speed_mm_s": 40.0,
+  "max_joint_step_deg": 12.0,
+  "corner_deg": 50.0,
+  "batch_size": 40,
+  "smooth_cp": 30,
+  "blend_r_mm": 5.0,
+  "accel_pct": 0,
+  "home_joints": [
+    0.0,
+    -15.0,
+    -25.0,
+    0.0,
+    50.0,
+    0.0
+  ],
+  "home_enabled": false,
+  "approach_lift_mm": 80.0,
+  "pen_lift_mm": 25.0,
+  "travel_step_mm": 30.0,
+  "wrist_unwind": true,
+  "wrist_limit_deg": 300.0,
+  "hand_home_enabled": true,
+  "hand_home_pose": "fist",
+  "pen_calibrated": false,
+  "workarea_quad": true,
+  "z_is_flange": true,
+  "seed_joints": [
+    68.0,
+    24.76,
+    69.88,
+    175.27,
+    89.98,
+    -22.0
+  ],
+  "ik_iters": 60
+}

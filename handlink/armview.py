@@ -22,338 +22,699 @@ HTML = r"""<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>handlink · 三维机械臂 · 安全环境</title>
+<title>handlink · 三维机械臂</title>
 <style>
-  :root{--bg:#0a0f1c;--panel:#121a2d;--line:#233150;--txt:#e8eeff;--dim:#8fa0c4;
+  :root{--bg:#0a0f1c;--panel:#121a2d;--card:#0f1728;--line:#233150;--line2:#1b2540;
+        --txt:#e8eeff;--dim:#8fa0c4;--dim2:#64748b;
         --ok:#4ade80;--warn:#fbbf24;--err:#f87171;--accent:#5b9bff;--blue:#3d72c4}
   *{box-sizing:border-box}
-  html,body{height:100%}
-  body{margin:0;background:var(--bg);color:var(--txt);
-       font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden}
-  header{display:flex;align-items:center;gap:10px;padding:10px 18px;
-         border-bottom:1px solid var(--line);height:52px;background:#0c1322}
-  header h1{font-size:15px;margin:0;font-weight:600;letter-spacing:.02em}
-  .badge{font-size:12px;padding:2px 9px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
-  .badge.sim{border-color:#7c5cff55;color:#c4b5fd;background:#7c5cff1a}
-  .badge.live{border-color:#4ade8055;color:#86efac;background:#4ade801a}
+  html,body{height:100%;margin:0}
+  body{background:var(--bg);color:var(--txt);
+       font:13px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;overflow:hidden;
+       display:grid;grid-template-rows:52px 1fr 118px}
+
+  /* ── 顶栏：只有状态与全局开关 ── */
+  header{display:flex;align-items:center;gap:10px;padding:0 16px;background:#0c1322;
+         border-bottom:1px solid var(--line)}
+  header h1{font-size:14.5px;margin:0 6px 0 0;font-weight:600}
+  .badge{font-size:12px;padding:3px 10px;border-radius:99px;border:1px solid var(--line);
+         color:var(--dim);white-space:nowrap;display:inline-flex;align-items:center;gap:6px}
+  .badge.sim{border-color:#7c5cff55;background:#7c5cff1a;color:#c4b5fd}
+  .badge.live{border-color:#4ade8055;background:#4ade801a;color:#86efac}
+  .badge.ok{border-color:#4ade8055;background:#4ade801a;color:#86efac}
+  .badge.warn{border-color:#fbbf2455;background:#fbbf241a;color:#fde68a}
   a.badge{text-decoration:none}
-  a.badge.entry{border-color:#7c5cff88;background:#7c5cff22;color:#d8ccff;font-weight:600}
-  a.badge.entry:hover{background:#7c5cff44;color:#fff}
-  .card.flash{animation:traceFlash 1.6s ease-out}
-  @keyframes traceFlash{0%{box-shadow:0 0 0 0 #7c5cffaa}70%{box-shadow:0 0 0 6px #7c5cff00}
-                       100%{box-shadow:0 0 0 0 #7c5cff00}}
-  .spacer{margin-left:auto}
-  main{display:grid;grid-template-columns:1fr 408px;height:calc(100% - 52px)}
+  a.badge:hover{border-color:var(--accent);color:#fff}
+  .sp{flex:1}
+  .enbox{display:flex;align-items:center;gap:6px;padding:3px 4px 3px 11px;border-radius:99px;
+         border:1px solid var(--line);background:#141d31}
+  .enbox span{font-size:12px;color:var(--dim)}
+  .enbox input{width:46px;background:#0e1526;border:1px solid var(--line);color:var(--txt);
+               border-radius:6px;padding:2px 5px;text-align:right;
+               font:12px ui-monospace,Consolas,monospace}
+
+  /* ── 主体三栏 ── */
+  main{display:grid;grid-template-columns:66px 1fr 420px;min-height:0}
+
+  /* 左图标栏：工作域选择器，一次只展开一个 */
+  .rail{background:#0c1322;border-right:1px solid var(--line);display:flex;
+        flex-direction:column;align-items:center;padding:8px 0;gap:2px;overflow:auto}
+  .ritem{width:58px;padding:7px 0 6px;border:0;background:transparent;color:var(--dim2);
+         cursor:pointer;border-radius:10px;display:flex;flex-direction:column;align-items:center;
+         gap:3px;font:10.5px/1.2 inherit;position:relative}
+  .ritem:hover{background:#151f36;color:#cbd6f0}
+  .ritem.on{background:#17233d;color:#fff}
+  .ritem.on:before{content:"";position:absolute;left:-8px;top:9px;bottom:9px;width:2.5px;
+                   border-radius:9px;background:var(--accent)}
+  .ritem .n{position:absolute;top:2px;right:3px;font-size:9px;min-width:14px;padding:0 3px;
+            border-radius:9px;background:#1d4ed8;color:#fff;line-height:14px;
+            font-family:ui-monospace,Consolas,monospace}
+  .ritem .n.w{background:#a16207}.ritem .n.g{background:#15803d}
+  .rail .sep{width:32px;height:1px;background:var(--line);margin:5px 0;flex:none}
+
+  /* 三维舞台 */
   #stage{position:relative;min-width:0;overflow:hidden;background:#080d18}
   canvas{display:block}
   #readout{position:absolute;left:14px;top:12px;font:12px/1.7 ui-monospace,Consolas,monospace;
            color:#9fb0d0;white-space:pre;pointer-events:none;text-shadow:0 1px 2px #000}
-  #hint{position:absolute;left:14px;bottom:12px;color:#5f6d8f;font-size:12px;pointer-events:none}
-  #hud{position:absolute;right:16px;top:14px;min-width:210px;padding:12px 14px;border-radius:14px;
-       background:#0b1220dd;border:1px solid var(--line);backdrop-filter:blur(6px);pointer-events:none}
-  #hud .state{font-size:12px;letter-spacing:.14em;color:var(--dim)}
-  #hud .num{font:600 34px/1.1 ui-monospace,Consolas,monospace;margin:2px 0 1px}
-  #hud .pair{font-size:12px;color:var(--dim)}
-  #hud .bar{height:5px;border-radius:99px;background:#1b2438;margin-top:9px;overflow:hidden}
+  #hint{position:absolute;left:14px;bottom:12px;color:#3f4d6b;font-size:11px;pointer-events:none}
+  #hud{position:absolute;right:16px;top:14px;min-width:200px;padding:11px 13px;border-radius:12px;
+       background:#0b1220dd;border:1px solid var(--line);backdrop-filter:blur(6px);
+       pointer-events:none}
+  #hud .state{font-size:11px;letter-spacing:.14em;color:var(--dim)}
+  #hud .num{font:600 32px/1.1 ui-monospace,Consolas,monospace;margin:1px 0}
+  #hud .pair{font-size:11.5px;color:var(--dim)}
+  #hud .bar{height:5px;border-radius:99px;background:#1b2438;margin-top:8px;overflow:hidden}
   #hud .bar i{display:block;height:100%;width:0;background:var(--ok);transition:width .18s}
-  .panel{border-left:1px solid var(--line);background:var(--panel);overflow:auto;padding:14px}
-  .card{border:1px solid var(--line);border-radius:12px;padding:11px 12px;margin-bottom:12px;background:#0f1728}
-  .card h2{font-size:12px;margin:0 0 9px;color:var(--dim);font-weight:600;letter-spacing:.06em}
-  .row{display:flex;gap:6px;flex-wrap:wrap}
+  #viewbar{position:absolute;left:50%;transform:translateX(-50%);bottom:12px;display:flex;gap:4px;
+           background:#0b1220dd;border:1px solid var(--line);border-radius:99px;padding:4px;
+           backdrop-filter:blur(6px)}
+
+  /* 右侧上下文面板 */
+  .panel{background:var(--panel);border-left:1px solid var(--line);display:flex;
+         flex-direction:column;min-height:0}
+  .phead{display:flex;align-items:center;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line)}
+  .phead h2{margin:0;font-size:13px;font-weight:600;letter-spacing:.03em}
+  .phead .sub{font-size:11.5px;color:var(--dim2)}
+  .pbody{overflow:auto;padding:10px 14px 16px;flex:1}
+
+  /* 卡片（可折叠） */
+  .card{border:1px solid var(--line);border-radius:10px;margin-bottom:9px;background:var(--card);
+        overflow:hidden}
+  .card>h2{font-size:12.5px;margin:0;padding:9px 11px;color:var(--dim);font-weight:600;
+           cursor:pointer;display:flex;align-items:center;gap:8px;user-select:none}
+  .card>h2:hover{background:#131d33;color:#fff}
+  .card>h2:before{content:"";width:0;height:0;border-left:4.5px solid currentColor;
+                  border-top:3.5px solid transparent;border-bottom:3.5px solid transparent;
+                  transition:transform .15s;flex:none}
+  .card.open>h2:before{transform:rotate(90deg)}
+  .card>h2 .sp{flex:1}
+  .card>h2 .tag{font-size:11px;color:var(--dim2);font-family:ui-monospace,Consolas,monospace;
+                font-weight:400}
+  .card .sec{display:none;padding:2px 11px 11px;border-top:1px solid var(--line2)}
+  .card.open .sec{display:block}
+
+  .row{display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin:7px 0}
+  .row:first-child{margin-top:9px}
+  .muted{color:var(--dim2);font-size:11.5px}
+/* 折叠区：专业参数默认收起来，界面只留核心动作。点摘要才展开。 */
+details.adv{margin-top:8px;border-top:1px dashed var(--line2);padding-top:7px}
+details.adv>summary{cursor:pointer;font-size:11.5px;color:var(--dim2);list-style:none;
+  padding:2px 0;user-select:none}
+details.adv>summary::-webkit-details-marker{display:none}
+details.adv>summary:before{content:"▸ ";color:var(--dim2)}
+details.adv[open]>summary:before{content:"▾ "}
+details.adv>summary:hover{color:#fff}
+
+  /* 控件 */
   button{cursor:pointer;border:1px solid var(--line);background:#1a2540;color:var(--txt);
-         padding:6px 10px;border-radius:8px;font-size:12.5px}
+         padding:5px 10px;border-radius:8px;font:12.5px inherit;white-space:nowrap}
   button:hover{border-color:var(--accent);color:#fff}
-  button.on{background:#1d4ed8;border-color:#2563eb}
-  button:disabled{opacity:.4;cursor:not-allowed}
+  button.on{background:#1d4ed8;border-color:#2563eb;color:#fff}
+  button:disabled{opacity:.38;cursor:not-allowed}
   button.danger{background:#3a1620;border-color:#7f1d1d;color:#fecaca}
-  .joint{display:grid;grid-template-columns:26px 1fr 62px;gap:8px;align-items:center;
-         margin:5px 0;font-size:12.5px}
+  button.sm{padding:3px 8px;font-size:12px}
+  button.ghost{background:transparent}
+  #viewbar button{border:0;background:transparent;border-radius:99px;padding:4px 11px;color:var(--dim)}
+  #viewbar button.on{background:#1d4ed8;color:#fff}
+  input.txt,select.txt{background:#0e1526;border:1px solid var(--line);color:var(--txt);
+                       border-radius:7px;padding:5px 8px;font:12px inherit;min-width:0}
+  input.txt:focus,select.txt:focus{outline:none;border-color:var(--accent)}
+  input[type=range]{width:100%;accent-color:#5b9bff}
+  input[type=checkbox]{accent-color:#5b9bff}
+
+  /* 键值 */
+  .kv{display:flex;justify-content:space-between;gap:8px;font-size:12px;padding:2.5px 0}
+  .kv>span:first-child{color:var(--dim)}
+  .kv>b{font-weight:600;font-family:ui-monospace,Consolas,monospace}
+  .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px}
+  .dot{width:7px;height:7px;border-radius:50%;background:var(--dim2);
+       box-shadow:0 0 8px currentColor}
+  .dot.ok{background:var(--ok);color:var(--ok)}
+  .dot.warn{background:var(--warn);color:var(--warn)}
+  .dot.err{background:var(--err);color:var(--err)}
+  .check{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#cbd6f0;margin:5px 0}
+
+  /* 参数表 */
+  table.pt{width:100%;border-collapse:collapse;font-size:12px;margin-top:2px}
+  table.pt th{text-align:left;color:var(--dim2);font-weight:500;font-size:10.5px;
+              letter-spacing:.07em;padding:4px 0 5px;border-bottom:1px solid var(--line2)}
+  table.pt td{padding:3px 0;border-bottom:1px solid #151f31;vertical-align:middle}
+  table.pt tr:last-child td{border-bottom:0}
+  table.pt td.k{color:var(--dim);width:41%}
+  table.pt td.k em{font-style:normal;color:var(--dim2);font-size:10.5px;
+                   font-family:ui-monospace,Consolas,monospace;display:block}
+  table.pt td.v{width:36%}
+  table.pt td.a{width:23%;text-align:right}
+  table.pt input.pv{width:100%;background:#0e1526;border:1px solid var(--line);color:var(--txt);
+                    border-radius:6px;padding:3px 6px;font:12px ui-monospace,Consolas,monospace;
+                    text-align:right}
+  table.pt input.pv:focus{outline:none;border-color:var(--accent)}
+  table.pt input.pv.pair{width:46%}
+  table.pt .val{font-family:ui-monospace,Consolas,monospace;color:#cbd6f0;text-align:right;
+                display:block}
+  table.pt tr.grp td{padding:9px 0 3px;border:0;color:var(--dim2);font-size:10.5px;
+                     letter-spacing:.08em}
+  table.pt .ro{color:var(--dim2);font-size:10px;border:1px solid #334155;border-radius:4px;
+               padding:0 4px}
+
+  /* 关节滑块 */
+  .joint{display:grid;grid-template-columns:26px 1fr 56px;gap:8px;align-items:center;margin:5px 0;
+         font-size:12.5px}
   .joint b{color:var(--dim);font-weight:600}
   .joint output{text-align:right;font:12px ui-monospace,Consolas,monospace;color:#cbd6f0}
-  input[type=range]{width:100%;accent-color:#5b9bff}
-  table{width:100%;border-collapse:collapse;font:12px ui-monospace,Consolas,monospace}
-  td{padding:2px 0;color:#cbd6f0}
-  td:first-child{color:var(--dim);width:44px}
-  .muted{color:var(--dim);font-size:12px}
-  .kv{display:flex;justify-content:space-between;font-size:12.5px;padding:2px 0;gap:8px}
-  .kv span:first-child{color:var(--dim)}
-  .kv b{font-weight:600;font-family:ui-monospace,Consolas,monospace}
-  .pill{display:inline-flex;align-items:center;gap:6px;font-size:12px}
-  .dot{width:8px;height:8px;border-radius:50%;background:var(--dim);box-shadow:0 0 8px currentColor}
-  .dot.ok{background:var(--ok);color:var(--ok)} .dot.warn{background:var(--warn);color:var(--warn)}
-  .dot.err{background:var(--err);color:var(--err)}
-  .check{display:flex;align-items:center;gap:7px;font-size:12.5px;color:#cbd6f0;margin:4px 0}
-  .check input{accent-color:#5b9bff}
-  .note{font-size:11.5px;color:#7587aa;line-height:1.55}
-  .mono{font-family:ui-monospace,Consolas,monospace}
-  .saved{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px}
-  .saved .empty{font-size:12px;color:var(--dim);line-height:1.5}
+
+  /* 姿态 chip */
+  .saved{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+  .saved .empty{font-size:12px;color:var(--dim2)}
   .chip{display:inline-flex;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-  .chip button{border:0;border-radius:0;padding:5px 9px;font-size:12px}
-  .chip button.del{padding:5px 7px;color:#fca5a5;background:#2a1522}
+  .chip button{border:0;border-radius:0;padding:4px 9px;font-size:12px}
+  .chip button.del{padding:4px 7px;color:#fca5a5;background:#2a1522}
   .chip button.del:hover{background:#3a1620;color:#fff}
-  input.txt{flex:1;min-width:0;background:#0e1526;border:1px solid var(--line);color:var(--txt);
-            border-radius:7px;padding:5px 8px;font:12px "Segoe UI","Microsoft YaHei",sans-serif}
-  input.txt:focus{outline:none;border-color:var(--accent)}
+
+  /* 画板 */
+  #pad{width:100%;height:150px;display:block;border-radius:10px;background:#0b1220;
+       border:1px solid #2a3a5c;cursor:crosshair;touch-action:none;margin-top:9px}
+
+  /* 录制步骤表 */
+  table.st{width:100%;border-collapse:collapse;font:12px ui-monospace,Consolas,monospace}
+  table.st th{text-align:left;color:var(--dim2);font-weight:500;font-size:10.5px;
+              padding:3px 0;border-bottom:1px solid var(--line2)}
+  table.st td{padding:3px 0;border-bottom:1px solid #151f31;color:#cbd6f0}
+  table.st td.i{color:var(--dim2);width:24px}
+  table.st td.h{text-align:right;color:var(--dim2);width:52px}
+  table.st .x{border:0;background:transparent;color:#fca5a5;padding:0 3px;font-size:13px}
+
+  /* ── 底部动作台 ── */
+  footer{background:#0c1322;border-top:1px solid var(--line);display:grid;
+         grid-template-columns:300px 1fr 340px;align-items:center;gap:16px;padding:0 16px}
+  .target{display:flex;flex-direction:column;gap:3px}
+  .target .lab{font-size:10.5px;letter-spacing:.12em;color:#5f6d8f}
+  .target select{background:#0e1526;border:1px solid var(--line);color:var(--txt);
+                 border-radius:7px;padding:4px 8px;font:12.5px inherit;max-width:290px}
+  .target .meta{font-size:11.5px;color:var(--dim2);font-family:ui-monospace,Consolas,monospace}
+  .steps{display:flex;align-items:center}
+  .step{display:flex;align-items:center;gap:7px;padding:0 3px}
+  .step .n{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px;
+           border:1px solid var(--line);color:var(--dim2);background:#111a2c;
+           font-family:ui-monospace,Consolas,monospace}
+  .step.done .n{background:#15803d;border-color:#22c55e;color:#fff}
+  .step.now .n{background:#1d4ed8;border-color:#3b82f6;color:#fff;
+               box-shadow:0 0 0 3px #1d4ed833}
+  .step .lbl{font-size:12px;color:var(--dim2)}
+  .step.now .lbl{color:#fff;font-weight:600}
+  .link{width:22px;height:1px;background:var(--line);margin:0 2px}
+  /* ── 写字流程 4 步向导：界面上唯一的主线 ── */
+  .wiz{border:1px solid var(--line);border-radius:10px;margin-bottom:8px;background:var(--card);
+       overflow:hidden}
+  .wiz .wh{display:flex;align-items:center;gap:8px;padding:8px 10px;cursor:pointer;user-select:none}
+  .wiz .wh .n{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;font-size:11px;
+              border:1px solid var(--line);color:var(--dim2);background:#111a2c;flex:none;
+              font-family:ui-monospace,Consolas,monospace}
+  .wiz .wh .t{font-size:12.5px;font-weight:600;color:var(--dim)}
+  .wiz .wh .s{margin-left:auto;font-size:11px;color:var(--dim2);text-align:right;
+              font-family:ui-monospace,Consolas,monospace;max-width:55%;overflow:hidden;
+              text-overflow:ellipsis;white-space:nowrap}
+  .wiz .wb{display:none;padding:0 10px 10px;border-top:1px solid var(--line2)}
+  .wiz.open .wb{display:block}
+  .wiz.open .wh .n{background:#1d4ed8;border-color:#3b82f6;color:#fff}
+  .wiz.open .wh .t{color:#fff}
+  .wiz.done .wh .n{background:#15803d;border-color:#22c55e;color:#fff}
+  .wiz.done .wh .s{color:#4ade80}
+  .wiz.warn .wh .n{background:#92400e;border-color:#f59e0b;color:#fff}
+  .wiz.warn .wh .s{color:#fbbf24}
+  .wiz.skip .wh .n{background:#1b2438;color:var(--dim2)}
+  .wiz.skip .wh .t{color:var(--dim2);font-weight:500}
+  .wiz.now .wh .n{background:#1d4ed8;border-color:#3b82f6;color:#fff;
+                  box-shadow:0 0 0 3px #1d4ed833}
+  .acts{display:flex;flex-direction:column;gap:6px}
+  .acts .btns{display:flex;gap:6px;justify-content:flex-end}
+  .acts .btns button{min-width:88px}
+  .res{font-size:11.5px;color:var(--dim2);text-align:right;
+       font-family:ui-monospace,Consolas,monospace}
+  .res b{color:var(--ok)}
+  .prog{height:3px;border-radius:99px;background:#1b2438;overflow:hidden}
+  .prog i{display:block;height:100%;width:0;background:linear-gradient(90deg,#15803d,#4ade80);
+          transition:width .2s}
+  .flash{animation:fl 1.6s ease-out}
+  @keyframes fl{0%{box-shadow:0 0 0 0 #7c5cffaa}70%{box-shadow:0 0 0 6px #7c5cff00}
+                100%{box-shadow:0 0 0 0 #7c5cff00}}
 </style>
 <script type="importmap">
 { "imports": { "three": "/static/three.module.js" } }
 </script>
 </head>
 <body>
+<script>
+// 全局 JS 报错横幅：以前页面脚本一崩，按钮全没反应、屏幕上却什么提示都没有。
+// 任何未捕获错误都在页面顶端红条里显示，同时打 console，方便远程排查。
+(function () {
+  function show(msg) {
+    var el = document.getElementById("jserr");
+    if (!el) {
+      el = document.createElement("div");
+      el.id = "jserr";
+      el.style.cssText = "position:fixed;top:0;left:0;right:0;z-index:9999;background:#7f1d1d;"
+        + "color:#fecaca;font:12.5px/1.5 Consolas,monospace;padding:4px 12px;white-space:pre-wrap;"
+        + "max-height:38vh;overflow:auto;display:none";
+      (document.body || document.documentElement).appendChild(el);
+    }
+    el.style.display = "block";
+    el.textContent += (el.textContent ? "\n" : "") + msg;
+  }
+  window.addEventListener("error", function (ev) {
+    show("JS 错误: " + (ev.message || "?") + " @ "
+      + (ev.filename || "?").split("/").pop() + ":" + (ev.lineno || "?"));
+  });
+  window.addEventListener("unhandledrejection", function (ev) {
+    var r = ev.reason;
+    show("异步错误: " + ((r && (r.stack || r.message)) || String(r)));
+  });
+})();
+</script>
 <header>
-  <h1>三维机械臂 · 安全环境</h1>
-  <span class="badge sim" id="src">仿真</span>
+  <h1>三维机械臂</h1>
+  <span class="badge sim" id="src"><span class="dot" style="color:#7c5cff"></span>虚拟机</span>
+  <button id="btnReconnect" class="sm" title="重新连接真机（192.168.5.1）">重新连接</button>
   <span class="badge" id="mode">—</span>
-  <a class="badge entry" id="goTrace" href="/arm3d?panel=trace">✍ 二维手绘轨迹</a>
+  <span class="enbox">
+    <span>速度</span>
+    <input id="enSpeed" type="number" min="1" max="100" step="1" value="20">
+    <span>%</span>
+    <button id="btnEnable" class="sm">使能</button>
+    <button id="btnDisable" class="sm danger" disabled>下使能</button>
+  </span>
+  <span class="pill"><span class="dot" id="enDot"></span><span id="enText">未使能</span></span>
+  <span class="sp"></span>
+  <span class="badge" id="srcBadge">最小间距 <b id="srcBadgeVal">—</b></span>
+  <span class="badge">手腕 <b id="twBadge">—</b></span>
+  <span class="badge">手 <b id="handBadge">—</b></span>
+  <span class="sp"></span>
   <a class="badge" href="/demo">灵巧手 →</a>
   <a class="badge" href="/camera">摄像头 →</a>
-  <span class="spacer muted">Dobot Nova 5 · 原厂 STL · 碰撞代理 · three.js</span>
 </header>
 
 <main>
+  <nav class="rail" id="rail">
+    <button class="ritem on" data-pg="pg1"><span>轨迹</span><span class="n" id="tagTrace">0</span></button>
+    <button class="ritem" data-pg="pg2"><span>姿态</span></button>
+    <button class="ritem" data-pg="pg3"><span>录制</span><span class="n" id="tagRec">0</span></button>
+    <button class="ritem" data-pg="pg4"><span>动作库</span></button>
+    <div class="sep"></div>
+    <button class="ritem" data-pg="pg5"><span>安全</span><span class="n g" id="tagSafe">OK</span></button>
+    <button class="ritem" data-pg="pg6"><span>视觉</span><span class="n w" id="tagVis" style="display:none">!</span></button>
+    <div class="sep"></div>
+    <button class="ritem" data-pg="pg7"><span>参数</span></button>
+  </nav>
+
   <div id="stage">
     <div id="readout"></div>
     <div id="hud">
       <div class="state" id="hudState">SAFE</div>
       <div class="num" id="hudDist">—</div>
-      <div class="pair" id="hudPair">等待模型…</div>
+      <div class="pair" id="hudPair">—</div>
       <div class="bar"><i id="hudBar"></i></div>
     </div>
     <div id="hint">左键旋转 · 滚轮缩放 · 右键平移</div>
+    <div id="viewbar">
+      <button class="cam on" data-cam="iso">斜视</button>
+      <button class="cam" data-cam="top">俯视</button>
+      <button class="cam" data-cam="front">前视</button>
+      <button class="cam" data-cam="side">侧视</button>
+      <button class="cam" data-cam="paper">纸面</button>
+    </div>
   </div>
 
   <aside class="panel">
-    <div class="card">
-      <h2>数据源</h2>
-      <div class="row">
-        <button id="btnFollow" class="on">跟随真机</button>
-        <button id="btnSim">手动 / 仿真</button>
-        <button id="btnAttach">重连真机</button>
-      </div>
-      <div class="kv"><span>状态</span><span id="srcText">仿真（滑块）</span></div>
-      <div class="kv"><span>帧率</span><span id="fps">—</span></div>
+    <div class="phead">
+      <h2 id="ptitle">轨迹</h2>
+      <span class="sp"></span>
+      <span class="sub" id="psub"></span>
+      <button class="sm ghost" id="btnCollapse" title="收起/展开全部">折叠</button>
     </div>
+    <div class="pbody" id="pbody">
 
-    <div class="card">
-      <h2>机械臂使能</h2>
-      <div class="row" style="align-items:center">
-        <button id="btnEnable" class="primary">使能</button>
-        <button id="btnDisable" class="danger" disabled>下使能</button>
-        <span class="pill" style="margin-left:auto">
-          <span class="dot" id="enDot"></span><span id="enText">未使能</span>
-        </span>
-      </div>
-      <div class="kv" style="margin-top:7px"><span>模式</span><b id="enMode">—</b></div>
-      <div class="kv"><span>速度因子</span><b id="enSpeedNow">—</b></div>
-      <div class="row" style="margin-top:6px;align-items:center">
-        <span class="muted">使能时设为</span>
-        <input id="enSpeed" type="number" min="1" max="100" step="1" value="20"
-               style="width:62px;background:#0e1526;border:1px solid var(--line);
-                      color:var(--txt);border-radius:7px;padding:4px 6px;
-                      font:12px ui-monospace,Consolas,monospace">
-        <span class="muted">%</span>
-      </div>
-      <div class="kv" style="margin-top:6px"><span>结果</span><span id="enMsg" class="muted">—</span></div>
-      <div class="row" style="margin-top:10px;align-items:center">
-        <button id="btnDrag" disabled>拖动示教</button>
-        <span class="pill" style="margin-left:auto">
-          <span class="dot" id="dragDot"></span><span id="dragText">未进入</span>
-        </span>
-      </div>
-      <div class="note" style="margin-top:6px">
-        点「拖动示教」→ 臂变柔顺，<b>直接用手把臂掰到想要的姿态</b>，不需要写任何
-        动作指令；掰到位再点一次退出，姿态会原地保持，之后可以用它当抓取姿态。
-        进之前要已使能、且没有报警 / 急停。
-      </div>
-      <div class="note" style="margin-top:6px">
-        使能 = EnableRobot()，下使能 = DisableRobot()；臂在「下使能」时先
-        RequestControl() 接管 TCP，再设速度因子。发完都用 30004 的 EnableStatus
-        复核；真机不在线 / 有报警 / 急停未复位 / 正在运动时不会发指令。
-        第一次上线速度别超过 20%。
-      </div>
-    </div>
+      <!-- ═════ 写字流程：一条 4 步主线，别的东西全部收进折叠区 ═════ -->
+      <div class="pg" id="pg1">
+        <div class="card open" id="cardTrace">
+          <h2>写字流程<span class="sp"></span><span class="tag" id="padStat">—</span><span class="tag" id="wizMode">…</span></h2>
+          <div class="sec">
 
-    <div class="card">
-      <h2>安全状态</h2>
-      <div class="kv"><span>最小间距</span><b id="sMin">—</b></div>
-      <div class="kv"><span>最近的一对</span><span id="sPair" class="mono">—</span></div>
-      <div class="kv"><span>到操作员</span><b id="sHuman">—</b></div>
-      <div class="kv"><span>SSM 要求</span><b id="sSsm">—</b></div>
-      <div class="kv"><span>当前 TCP 速度</span><b id="sSpeed">—</b></div>
-      <div class="note" style="margin-top:7px">
-        红色 ≤ <span id="thSafe">60</span> mm 拦截，黄色 &lt; <span id="thWarn">150</span> mm 提醒。
-        数值来自胶囊代理与工位几何（<span class="mono">handlink/cell.py</span>），不是装饰。
-      </div>
-    </div>
+            <!-- 第 1 步：拖动示教，掰到纸的左上、右下两个对角 -->
+            <div class="wiz" id="wiz1">
+              <div class="wh"><span class="n">1</span><span class="t">确定工作区</span><span class="s" id="w1stat">…</span></div>
+              <div class="wb">
+                <div class="row">
+                  <button id="btnTeachDrag">进入拖动</button>
+                  <button id="btnTeachCorner">记下这个角</button>
+                  <button id="btnTeachClear" class="sm">重来</button>
+                </div>
+                <div class="row">
+                  <span class="muted">纸</span>
+                  <input id="numAspectW" type="number" class="pv" value="297" step="1"
+                         style="width:56px" title="纸宽">
+                  <span class="muted">×</span>
+                  <input id="numAspectH" type="number" class="pv" value="210" step="1"
+                         style="width:56px" title="纸高">
+                  <span class="muted">mm</span>
+                  <button id="btnTeachSolve" class="sm" title="两个角记完会自动解；这里手动重解">重新求解</button>
+                </div>
+                <div id="teachSeq" class="muted" style="font-size:11px">—</div>
+                <div id="teachMsg" class="muted" style="font-size:11px;line-height:1.5"></div>
+              </div>
+            </div>
 
-    <div class="card">
-      <h2>相机实时环境</h2>
-      <div class="kv"><span>桌面平面标定</span><b id="scCal">—</b></div>
-      <div class="kv"><span>重投影误差</span><b id="scRms">—</b></div>
-      <div class="kv"><span>桌上物体</span><span id="scCount" class="mono">—</span></div>
-      <div class="kv"><span>视觉延迟</span><b id="scAge">—</b></div>
-      <label class="check"><input type="checkbox" id="cbCam" checked> 在桌面叠加相机画面</label>
-      <div class="note">
-        标定入口在 <a href="/vision" style="color:#8ab4ff">/vision</a> 的「点桌面四角」。
-        相机看到的物体进的是**碰撞模型**（<span class="mono">/arm/check</span> 和服务端下发
-        闸门都用它），不是只画个框。
-      </div>
-    </div>
+            <!-- 第 2 步：拖动示教把笔按到纸面，定写字高度 -->
+            <div class="wiz" id="wiz2">
+              <div class="wh"><span class="n">2</span><span class="t">写字高度</span><span class="s" id="w2stat">…</span></div>
+              <div class="wb">
+                <div class="row">
+                  <button id="btnTeachHeight">定这个高度</button>
+                  <button id="btnTeachApply" class="sm"
+                          title="把已标定的工作区重新装回参数（改了参数/换机器后用）">重置到已标定</button>
+                  <button id="btnTeachForget" class="sm" title="连工作区文件一起删（换纸/换桌子）">忘掉</button>
+                </div>
+                <div id="heightMsg" class="muted" style="font-size:11px;line-height:1.5">—</div>
+              </div>
+            </div>
 
-    <div class="card">
-      <h2>关节角（度）</h2>
-      <div id="joints"></div>
-      <div class="row" style="margin-top:8px">
-        <button data-pose="home">零位</button>
-        <button data-pose="ready">预备</button>
-        <button data-pose="reach">前伸</button>
-        <button data-pose="side">侧伸</button>
-        <button data-pose="fold">折叠</button>
-      </div>
-    </div>
+            <!-- 第 3 步：输入汉字（自动笔顺）或手绘，然后预览 -->
+            <div class="wiz" id="wiz3">
+              <div class="wh"><span class="n">3</span><span class="t">规划轨迹</span><span class="s" id="w3stat">…</span></div>
+              <div class="wb">
+                <div class="row">
+                  <input id="txtHanzi" class="txt" placeholder="输入要写的字，如 永" maxlength="12"
+                         style="flex:1;min-width:0">
+                  <button id="btnHanziPlan">写字</button>
+                </div>
+                <div class="row">
+                  <span class="muted">字号</span>
+                  <input id="numEm" type="number" class="pv" value="120" min="30" max="280" step="10"
+                         style="width:64px">
+                  <span class="muted">mm</span>
+                  <span class="muted" style="margin-left:6px">间距</span>
+                  <input id="numGap" type="number" class="pv" value="18" min="0" max="80" step="2"
+                         style="width:56px">
+                  <span class="muted">mm</span>
+                </div>
 
-    <div class="card">
-      <h2>保存的姿态</h2>
-      <div class="row">
-        <input id="poseName" class="txt" type="text" maxlength="40" autocomplete="off"
-               placeholder="名字（留空自动编号，例如 桌面抓取）">
-      </div>
-      <div class="row" style="margin-top:6px">
-        <button id="btnSavePose">保存当前姿态</button>
-        <button id="btnReloadPoses">刷新列表</button>
-        <span class="pill" style="margin-left:auto"><span id="poseCount" class="muted">0 个</span></span>
-      </div>
-      <div class="saved" id="savedPoses"></div>
-      <div class="kv" style="margin-top:9px"><span>结果</span><span id="saveMsg" class="muted">—</span></div>
-      <div class="note" style="margin-top:6px">
-        存的是<b>六个关节角</b>（跟随时取真机 30004 的实测值，手动 / 仿真时取滑块上的值），
-        另外记一份末端位姿方便人认。点名字回填到滑块 → 校验 → 再下发；点 × 删除。
-        重名就是覆盖，文件写在服务端（见下面路径），重启后还在。
-      </div>
-      <div class="kv" style="margin-top:6px"><span>文件</span>
-        <span id="posePath" class="mono" style="font-size:11px;text-align:right;word-break:break-all">—</span>
-      </div>
-    </div>
+                <div class="row">
+                  <span class="muted" style="font-size:11px">手绘</span>
+                  <button id="btnPadUndo" title="删掉最后一笔">撤销</button>
+                  <button id="btnPadClear">清空</button>
+                </div>
+                <canvas id="pad" width="380" height="150" style="margin-top:6px"></canvas>
+                <div class="row">
+                  <button id="btnPadPreview">预览</button>
+                  <button id="btnPadHome">抬升</button>
+                  <button id="btnPadReset" title="回基准位姿，并清掉手腕累计扭转">重置</button>
+                  <label class="check" style="margin-left:auto"><input type="checkbox" id="cbPadClosed"> 闭合</label>
+                </div>
+                <details class="adv"><summary>高级：平滑与采样</summary>
+                  <table class="pt" id="tblTrace"></table>
+                </details>
+              </div>
+            </div>
 
-    <div class="card">
-      <h2>组动作</h2>
-      <div class="row" id="actRow" style="flex-wrap:wrap;gap:6px"></div>
-      <div class="kv" style="margin-top:6px"><span>进度</span><span id="actMsg" class="muted">—</span></div>
-      <div class="note">
-        组动作是<b>一串关节路点</b>（<span class="mono">handlink/arm_actions.py</span>），
-        全部相对「现在这个姿态」算增量，所以臂站在哪都能做。仿真里点一下先看动画；
-        真机要已使能，每段都过手腕防缠 + 碰撞闸门，任一段不过就地停下。
-      </div>
-    </div>
+            <!-- 第 4 步：下发执行（校验、下发都在底部动作台，这里只是入口） -->
+            <div class="wiz" id="wiz4">
+              <div class="wh"><span class="n">4</span><span class="t">执行</span><span class="s" id="w4stat">…</span></div>
+              <div class="wb">
+                <div class="row">
+                  <button id="btnWizSend" class="danger">开始写</button>
+                  <span class="muted">校验与下发在底部动作台，这里是入口</span>
+                </div>
+                <div class="row">
+                  <span class="muted">播放</span>
+                  <button class="sm spd" data-spd="1">1×</button>
+                  <button class="sm spd on" data-spd="4">4×</button>
+                  <button class="sm spd" data-spd="8">8×</button>
+                  <button class="sm spd" data-spd="16">16×</button>
+                  <button class="sm spd" data-spd="0">到位</button>
+                  <b id="padSpeedHint" class="muted" style="margin-left:auto">—</b>
+                  <span id="spdStat" style="display:none">4×</span>
+                </div>
+                <div id="padMsg" class="muted" style="font-size:11px;line-height:1.5">—</div>
+              </div>
+            </div>
 
-    <div class="card" id="cardTrace">
-      <h2>二维手绘轨迹</h2>
-      <canvas id="pad" width="380" height="150"
-              style="width:100%;height:150px;border-radius:10px;background:#0b1220;
-                     border:1px solid #2a3a5c;cursor:crosshair;touch-action:none"></canvas>
-      <div class="row" style="margin-top:7px">
-        <button id="btnPadClear">清空</button>
-        <button id="btnPadPreview">预览轨迹</button>
-        <button id="btnPadDemo">播放动画</button>
-        <button id="btnPadSend" class="danger" disabled>下发真机</button>
-        <button id="btnPadHome" title="抬到安全高位（归位），然后再决定要不要执行">归位</button>
+            <!-- 握笔：直写（竖直握笔）只用手势种子；笔尖高度随第 2 步的法兰高度走，
+                 不用再标笔尖。笔尖三轴偏移只有换夹具/斜握时才动。 -->
+            <details class="adv"><summary>高级：握笔手势与笔尖</summary>
+              <div class="row" style="margin-top:6px;flex-wrap:wrap;gap:4px">
+                <span class="muted">手势</span>
+                <input id="numP102" type="number" class="pv" value="55" step="2" style="width:52px" title="拇指1">
+                <input id="numP107" type="number" class="pv" value="35" step="2" style="width:52px" title="拇指2">
+                <input id="numP103" type="number" class="pv" value="118" step="2" style="width:52px" title="食指">
+                <input id="numP104" type="number" class="pv" value="122" step="2" style="width:52px" title="中指">
+                <input id="numP105" type="number" class="pv" value="128" step="2" style="width:52px" title="无名指">
+                <input id="numP106" type="number" class="pv" value="132" step="2" style="width:52px" title="小指">
+              </div>
+              <div class="row" style="margin-top:6px">
+                <button id="btnPenState">读当前笔尖</button>
+                <button id="btnPenGrasp" title="按下述手势合手（仿真总线也能看）">按手势握笔</button>
+                <button id="btnPenUpright" title="把笔杆方向钉成竖直（直写要求）">竖直握笔</button>
+                <button id="btnPenTune" title="逐指慢合，用它自己停住的角度反推握姿">自动微调手势</button>
+              </div>
+              <div class="row" style="margin-top:6px">
+                <span class="muted">笔尖</span>
+                <input id="numTipX" type="number" class="pv" value="0" step="1" style="width:56px">
+                <input id="numTipY" type="number" class="pv" value="0" step="1" style="width:56px">
+                <input id="numTipZ" type="number" class="pv" value="297" step="1" style="width:62px">
+                <span class="muted">mm（工具系）</span>
+                <button id="btnPenSave">存</button>
+              </div>
+              <div class="row" style="margin-top:6px">
+                <button id="btnPenTouch" title="把「笔尖正好落在纸面」的这个姿态记为一个触点">记一个触点</button>
+                <button id="btnPenClearTouches">清触点</button>
+                <button id="btnPenSolve" title="至少 3 个触点，roll 和 pitch 都要不一样">标定笔尖</button>
+              </div>
+              <div id="penMsg" class="muted" style="margin-top:6px;font-size:11px;line-height:1.5"></div>
+            </details>
+          </div>
+        </div>
+        <div class="card" id="cardPadMore">
+          <h2>映射与手型<span class="sp"></span><span class="tag" id="mirrorStat">正</span></h2>
+          <div class="sec">
+            <div class="row">
+              <span class="muted">方向</span>
+              <button class="sm on" data-dir="none">正</button>
+              <button class="sm" data-dir="x">左右</button>
+              <button class="sm" data-dir="y">上下</button>
+              <button class="sm" data-dir="xy">全镜像</button>
+            </div>
+            <input type="hidden" id="cbMirrorX"><input type="hidden" id="cbMirrorY">
+            <div class="row">
+              <span class="muted">手型</span>
+              <select id="selHandPose" class="txt">
+                <option value="fist">握拳</option><option value="open">张开</option>
+                <option value="pinch">捏</option><option value="point">食指指</option>
+              </select>
+            </div>
+            <div class="check"><input type="checkbox" id="cbHome"> 执行前回固定高位</div>
+            <div class="check"><input type="checkbox" id="cbPadPaper" checked> 显示纸面框</div>
+            <div class="kv"><span>可达区</span><b id="padRegion">—</b></div>
+          </div>
+        </div>
       </div>
-      <div class="row" style="margin-top:7px;align-items:center">
-        <span class="muted">视角</span>
-        <button class="cam" data-cam="iso">斜视</button>
-        <button class="cam" data-cam="top">俯视</button>
-        <button class="cam" data-cam="front">前视</button>
-        <button class="cam" data-cam="side">侧视</button>
-        <button class="cam" data-cam="paper">看纸面</button>
-      </div>
-      <div class="row" style="margin-top:7px;align-items:center">
-        <span class="muted">播放速度</span>
-        <button class="spd" data-spd="1">1×</button>
-        <button class="spd on" data-spd="4">4×</button>
-        <button class="spd" data-spd="8">8×</button>
-        <button class="spd" data-spd="16">16×</button>
-        <button class="spd" data-spd="0">直接到位</button>
-      </div>
-      <div class="row" style="margin-top:6px;align-items:center">
-        <label class="check" style="margin:0"><input type="checkbox" id="cbMirrorX"> 左右镜像</label>
-        <label class="check" style="margin:0"><input type="checkbox" id="cbMirrorY"> 上下镜像</label>
-        <button id="btnPadFlip" title="快速对调一次，看哪个是对的">↔ 对调试试</button>
-      </div>
-      <div class="row" style="margin-top:6px;align-items:center">
-        <label class="check" style="margin:0" title="默认不归位：直接抬到安全高度再平移到起点上方，少一次大动作"><input type="checkbox" id="cbHome"> 执行前回固定高位（慢，默认关）</label>
-        <span class="muted">手</span>
-        <select id="selHandPose" class="txt" style="width:auto;padding:3px 6px">
-          <option value="fist">握拳</option>
-          <option value="open">张开</option>
-          <option value="pinch">捏</option>
-          <option value="point">食指指</option>
-        </select>
-      </div>
-      <label class="check"><input type="checkbox" id="cbPadClosed"> 首尾相连</label>
-      <label class="check"><input type="checkbox" id="cbPadPaper" checked> 在三维场景里显示纸面框</label>
-      <div class="kv" style="margin-top:6px"><span>状态</span><span id="padMsg" class="muted">—</span></div>
-      <div class="kv"><span>播放</span><span id="padSpeedHint" class="muted">—</span></div>
-      <div class="kv"><span>可达区</span><span id="padRegion" class="mono">—</span></div>
-      <div class="note">
-        在框内按住拖动即可画线。横向 u 从左到右，纵向 v 从上到下，
-        映射到实测「全部可解」的纸面矩形；指尖高度、纸面位置、指尖偏移
-        都走 <span class="mono">handlink/trace2d.py</span> 的 TraceConfig，
-        接真机后改配置即可，不用动算法。
-      </div>
-    </div>
-    <div class="card">
-      <h2>末端位姿（mm / deg）</h2>
-      <table id="pose"></table>
-      <div class="muted" id="poseSrc">模型正解</div>
-    </div>
 
-    <div class="card">
-      <h2>安全环境</h2>
-      <label class="check"><input type="checkbox" id="cbProxies"> 显示碰撞代理（胶囊）</label>
-      <label class="check"><input type="checkbox" id="cbKeepout" checked> 显示禁入区</label>
-      <label class="check"><input type="checkbox" id="cbTrail"> 显示上次校验的 TCP 轨迹</label>
-      <div class="kv" style="margin-top:6px"><span>障碍</span><span id="sObs" class="mono">—</span></div>
-      <div class="note">桌面 1.4×0.9 m、操作员站在桌前、料盒/相机立柱/防护栏都在碰撞模型里。</div>
-    </div>
+      <!-- ═════ 姿态 ═════ -->
+      <div class="pg" id="pg2" style="display:none">
+        <div class="card open">
+          <h2>关节角<span class="sp"></span><span class="tag">度</span></h2>
+          <div class="sec">
+            <div id="joints"></div>
+            <div class="row" style="margin-top:9px">
+              <span class="muted">预设</span>
+              <button class="sm" data-pose="home">零位</button>
+              <button class="sm" data-pose="ready">预备</button>
+              <button class="sm" data-pose="reach">前伸</button>
+              <button class="sm" data-pose="side">侧伸</button>
+              <button class="sm" data-pose="fold">折叠</button>
+            </div>
+            <div class="row">
+              <button id="btnDrag" disabled>拖动示教</button>
+              <span class="pill" style="margin-left:auto">
+                <span class="dot" id="dragDot"></span><span id="dragText">未进入</span>
+              </span>
+            </div>
+            <div class="kv"><span>模式</span><b id="enMode">—</b></div>
+            <div class="kv"><span>速度因子</span><b id="enSpeedNow">—</b></div>
+            <div class="kv"><span>结果</span><span id="enMsg" class="muted">—</span></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>保存的姿态<span class="sp"></span><span class="tag" id="poseCount">0</span></h2>
+          <div class="sec">
+            <div class="row">
+              <input id="poseName" class="txt" type="text" maxlength="40" autocomplete="off"
+                     placeholder="名字（留空自动编号）" style="flex:1">
+              <button id="btnSavePose">保存当前</button>
+            </div>
+            <div class="row"><button id="btnReloadPoses" class="sm">刷新</button></div>
+            <div class="saved" id="savedPoses"></div>
+            <div class="kv" style="margin-top:8px"><span>结果</span>
+              <span id="saveMsg" class="muted">—</span></div>
+            <div class="kv"><span>文件</span>
+              <span id="posePath" class="muted" style="word-break:break-all;text-align:right">—</span></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>末端位姿<span class="sp"></span><span class="tag">mm / °</span></h2>
+          <div class="sec">
+            <table id="pose"></table>
+            <div class="muted" id="poseSrc">模型正解</div>
+          </div>
+        </div>
+      </div>
 
-    <div class="card">
-      <h2>灵巧手</h2>
-      <div class="kv"><span>来源</span><span id="handSrc">—</span></div>
-      <div class="kv"><span>形态</span><span id="handShape">—</span></div>
-    </div>
+      <!-- ═════ 录制 ═════ -->
+      <div class="pg" id="pg3" style="display:none">
+        <div class="card open">
+          <h2>录制<span class="sp"></span><span class="tag" id="recStat">未开始</span></h2>
+          <div class="sec">
+            <div class="row">
+              <button id="btnRecStart">开始</button>
+              <button id="btnRecCap" class="on">记一段</button>
+              <button id="btnRecUndo" class="sm">撤销</button>
+              <button id="btnRecClear" class="sm danger">清空</button>
+            </div>
+            <div class="row">
+              <input id="recHold" class="txt" type="number" min="0" max="6000" step="50"
+                     value="0" style="width:70px" title="停顿（毫秒）">
+              <span class="muted">ms 停顿</span>
+              <input id="recLabel" class="txt" type="text" maxlength="40"
+                     placeholder="段落名（可空）" style="flex:1">
+            </div>
+            <div id="recSteps"></div>
+            <div class="kv"><span>合计</span><b id="recMeta">0 段</b></div>
+            <div class="kv"><span>结果</span><span id="recMsg" class="muted">—</span></div>
+          </div>
+        </div>
+        <div class="card open">
+          <h2>存为组动作<span class="sp"></span><span class="tag" id="recStoreStat">0</span></h2>
+          <div class="sec">
+            <div class="row">
+              <input id="recName" class="txt" type="text" maxlength="40" autocomplete="off"
+                     placeholder="名字（留空自动编号）" style="flex:1">
+              <button id="btnRecSave">保存</button>
+            </div>
+            <div class="saved" id="recList"></div>
+            <div class="kv" style="margin-top:8px"><span>已选</span>
+              <span id="recSel" class="muted">—</span></div>
+          </div>
+        </div>
+      </div>
 
-    <div class="card">
-      <h2>手腕走线（电缆防缠）</h2>
-      <div class="kv"><span>J4 累计扭转</span><b id="tw4">—</b></div>
-      <div class="kv"><span>J6 累计扭转</span><b id="tw6">—</b></div>
-      <div class="note" style="margin-top:6px">
-        J4/J6 每转一圈，手里的线就多拧一圈。下发时会把目标换成**等效角**
-        （可以反方向转），并把累计扭转限制在 ±360°；超了就只接受能回缠的方向。
+      <!-- ═════ 动作库 ═════ -->
+      <div class="pg" id="pg4" style="display:none">
+        <div class="card open">
+          <h2>组动作<span class="sp"></span><span class="tag" id="actStat">—</span></h2>
+          <div class="sec">
+            <div class="row" id="actRow"></div>
+            <div class="kv" style="margin-top:8px"><span>进度</span>
+              <span id="actMsg" class="muted">—</span></div>
+          </div>
+        </div>
       </div>
-      <button id="btnCableMark" style="margin-top:7px">把当前姿态标记为「没缠」</button>
-    </div>
 
-    <div class="card">
-      <h2>校验后下发</h2>
-      <div class="note" style="margin-bottom:8px">
-        MovJ 是关节空间直线插值，所以校验扫的是**整条路径**；
-        服务端在真正下发前还会再算一遍，低于红线直接拒绝。
+      <!-- ═════ 安全 ═════ -->
+      <div class="pg" id="pg5" style="display:none">
+        <div class="card open">
+          <h2>间距<span class="sp"></span><span class="tag" id="safeStat">—</span></h2>
+          <div class="sec">
+            <div class="kv"><span>最小间距</span><b id="sMin">—</b></div>
+            <div class="kv"><span>最近的一对</span><b id="sPair">—</b></div>
+            <div class="kv"><span>到操作员</span><b id="sHuman">—</b></div>
+            <div class="kv"><span>SSM 要求</span><b id="sSsm">—</b></div>
+            <div class="kv"><span>TCP 速度</span><b id="sSpeed">—</b></div>
+            <div class="kv"><span>红线 / 提醒</span><b><span id="thSafe">60</span> / <span id="thWarn">150</span> mm</b></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>手腕走线<span class="sp"></span><span class="tag">±360°</span></h2>
+          <div class="sec">
+            <div class="kv"><span>J4 累计扭转</span><b id="tw4">—</b></div>
+            <div class="kv"><span>J6 累计扭转</span><b id="tw6">—</b></div>
+            <div class="row"><button id="btnCableMark" class="sm">标记为未缠</button></div>
+          </div>
+        </div>
+        <div class="card">
+          <h2>场景显示<span class="sp"></span><span class="tag" id="sObs">—</span></h2>
+          <div class="sec">
+            <div class="check"><input type="checkbox" id="cbProxies"> 碰撞代理（胶囊）</div>
+            <div class="check"><input type="checkbox" id="cbKeepout" checked> 禁入区</div>
+            <div class="check"><input type="checkbox" id="cbTrail"> 上次校验轨迹</div>
+          </div>
+        </div>
       </div>
-      <button id="btnCheck" disabled>校验到当前滑块的路径</button>
-      <div class="row" style="margin-top:8px">
-        <button id="btnSend" class="danger" disabled>让真机走到这个姿态</button>
-        <button id="btnForce" class="danger" disabled
-                title="force=true：跳过碰撞红线/视觉时效检查直接下发">强制下发 force</button>
+
+      <!-- ═════ 视觉 ═════ -->
+      <div class="pg" id="pg6" style="display:none">
+        <div class="card open">
+          <h2>桌面标定<span class="sp"></span><span class="tag" id="scStat">—</span></h2>
+          <div class="sec">
+            <div class="kv"><span>重投影误差</span><b id="scRms">—</b></div>
+            <div class="kv"><span>桌上物体</span><b id="scCount">—</b></div>
+            <div class="kv"><span>视觉延迟</span><b id="scAge">—</b></div>
+            <div class="kv"><span>标定</span><b id="scCal">—</b></div>
+            <div class="check"><input type="checkbox" id="cbCam" checked> 桌面叠加画面</div>
+            <div class="row"><a class="badge" href="/vision">去 /vision 标定 →</a></div>
+          </div>
+        </div>
       </div>
-      <div class="note" style="margin-top:7px">
-        「强制下发」= `force=true`：只跳过<b>碰撞红线</b>和视觉时效，手腕超缠、未使能、
-        报警、运动中服务端照样拦。红线报警时先确认现场，再点它。
+
+      <!-- ═════ 参数 ═════ -->
+      <div class="pg" id="pg7" style="display:none">
+        <div class="card open">
+          <h2>全部参数<span class="sp"></span><span class="tag" id="paramStat">—</span></h2>
+          <div class="sec">
+            <table class="pt" id="tblAll"></table>
+            <div class="row" style="margin-top:8px">
+              <button id="btnParamReload" class="sm">重读</button>
+              <span class="muted" id="paramPath" style="word-break:break-all;font-size:10.5px"></span>
+            </div>
+          </div>
+        </div>
       </div>
-      <div class="kv" style="margin-top:8px"><span>结果</span><span id="sendMsg">—</span></div>
+
     </div>
   </aside>
 </main>
+
+<footer>
+  <div class="target">
+    <span class="lab">执行目标</span>
+    <select id="selTarget">
+      <option value="trace">二维轨迹</option>
+      <option value="record">录制的组动作</option>
+      <option value="action">动作库</option>
+      <option value="joints">当前姿态</option>
+    </select>
+    <span class="meta" id="targetMeta">—</span>
+  </div>
+  <div class="steps" id="steps">
+    <div class="step" data-s="1"><span class="n">1</span><span class="lbl">规划</span></div>
+    <div class="link"></div>
+    <div class="step" data-s="2"><span class="n">2</span><span class="lbl">预览</span></div>
+    <div class="link"></div>
+    <div class="step" data-s="3"><span class="n">3</span><span class="lbl">执行</span></div>
+    <div class="link"></div>
+    <div class="step" data-s="4"><span class="n">4</span><span class="lbl">完成</span></div>
+  </div>
+  <div class="acts">
+    <div class="btns">
+      <button id="btnDockCheck" disabled>校验</button>
+      <button id="btnDockPlay">播放</button>
+      <button id="btnDockHome">抬升</button>
+      <button id="btnDockReset">重置</button>
+      <button id="btnDockSend" class="danger" disabled>下发</button>
+      <button id="btnDockForce" class="danger" disabled title="force=true">强制</button>
+    </div>
+    <div class="res" id="dockRes">—</div>
+    <div class="prog"><i id="dockProg"></i></div>
+  </div>
+</footer>
 
 <script>
   window.__booted = false;
@@ -389,6 +750,7 @@ let TH = { safe_mm: 40, warn_mm: 100 };
 let joints = [0, 0, 0, 0, 0, 0];
 let target = [0, 0, 0, 0, 0, 0];
 let following = true;
+let appArmError = "";     // 服务端连真机时的错误（用于「真机未连接」的说明）
 let live = false;
 let armEnabled = false;
 let armModeName = "";
@@ -397,6 +759,7 @@ let armBusy = false;
 let armDragging = false;
 let handCurl = [0.25, 0.25, 0.25, 0.25, 0.3];
 let tcpSpeed = 0;
+let FPS = 0;
 let checkedPath = null;          // 上次校验通过的姿态
 let trailLine = null;
 
@@ -1189,7 +1552,7 @@ function tick(now) {
 
   acc += dt; frames++;
   if (acc > 0.5) {
-    $("fps").textContent = (frames / acc).toFixed(0) + " fps";
+    FPS = frames / acc;
     acc = 0; frames = 0;
   }
   updateReadout();
@@ -1229,6 +1592,24 @@ function updateHud(ev) {
   $("sPair").textContent = ev.pair[0] + " ↔ " + ev.pair[1];
   $("sHuman").textContent = fmtMm(ev.human);
 
+  // 顶栏一个胶囊 + 安全页一个角标，两处都跟着间距走
+  if ($("srcBadgeVal")) {
+    $("srcBadgeVal").textContent = fmtMm(ev.min);
+    $("srcBadgeVal").style.color = state[1] === "ok" ? "#86efac"
+      : (state[1] === "warn" ? "#fde68a" : "#fecaca");
+  }
+  const tag = $("tagSafe");
+  if (tag) {
+    tag.textContent = state[1] === "ok" ? "OK" : (state[1] === "warn" ? "!" : "×");
+    tag.className = "n " + (state[1] === "ok" ? "g" : "");
+    tag.style.background = state[1] === "ok" ? "#15803d"
+      : (state[1] === "warn" ? "#a16207" : "#b91c1c");
+  }
+  if ($("safeStat")) {
+    $("safeStat").textContent = state[0];
+    $("safeStat").style.color = el.style.color;
+  }
+
   const ssm = ssmRequired(tcpSpeed);
   $("sSsm").textContent = fmtMm(ssm);
   $("sSpeed").textContent = (tcpSpeed * 1000).toFixed(0) + " mm/s";
@@ -1246,11 +1627,21 @@ function updateCable(c) {
   const lim = Number(c.limit_deg || 360);
   for (const [id, key] of [["tw4", "J4"], ["tw6", "J6"]]) {
     const el = $(id);
+    if (!el) continue;
     const v = c.twist_deg[key];
     if (v == null) { el.textContent = "—"; continue; }
     el.textContent = (v >= 0 ? "+" : "") + Number(v).toFixed(0) + "° / ±" + lim.toFixed(0) + "°";
     const frac = Math.min(1, Math.abs(Number(v)) / lim);
     el.style.color = frac > 0.9 ? "#f87171" : (frac > 0.7 ? "#fbbf24" : "#cbd6f0");
+  }
+  // 顶栏只显示「最糟的那个」，细节在安全页
+  const worst = Math.max(Math.abs(Number(c.twist_deg.J4 || 0)),
+                         Math.abs(Number(c.twist_deg.J6 || 0)));
+  const badge = $("twBadge");
+  if (badge) {
+    badge.textContent = worst.toFixed(0) + "°";
+    badge.style.color = worst / lim > 0.9 ? "#f87171"
+                      : (worst / lim > 0.7 ? "#fbbf24" : "#cbd6f0");
   }
 }
 
@@ -1382,9 +1773,9 @@ function recallPose(p) {
   target = (p.joints || []).slice();
   syncSliders();
   checkedPath = null;
-  $("btnSend").disabled = true;
-  $("sendMsg").textContent = "已回填「" + p.name + "」，先校验到当前姿态";
-  $("sendMsg").style.color = "";
+  $("btnDockSend").disabled = true;
+  setDockResTarget().textContent = "已回填「" + p.name + "」，先校验到当前姿态";
+  setDockResTarget().style.color = "";
   $("saveMsg").textContent = "已回填「" + p.name + "」到滑块（J "
     + (p.joints || []).map(v => Number(v).toFixed(1)).join(" / ") + "）";
   $("saveMsg").style.color = "#86efac";
@@ -1437,8 +1828,8 @@ function buildJoints() {
       target[i] = parseFloat(e.target.value);
       row.querySelector("output").textContent = target[i].toFixed(1) + "°";
       checkedPath = null;
-      $("btnSend").disabled = true;
-      $("sendMsg").textContent = "姿态变了，先重新校验";
+      $("btnDockSend").disabled = true;
+      setDockResTarget().textContent = "姿态变了，先重新校验";
     });
   }
 }
@@ -1450,11 +1841,34 @@ function syncSliders() {
   });
 }
 
+// 数据源标识：真机显示真机，虚拟机显示虚拟机，**绝不把仿真标成真机**。
+// 判据只有一个：服务端 /arm/state 的 online 是不是真的连上了 30004。
+// 上一版用「following」（跟随/手动）当判据，结果把仿真显示成了「跟随真机」。
+let ARM_IP = "";
+function renderSource() {
+  const b = $("src");
+  if (!b) return;
+  if (live) {
+    b.className = "badge live";
+    b.innerHTML = '<span class="dot" style="color:#4ade80"></span>真机'
+      + (ARM_IP ? " " + ARM_IP : "");
+    b.title = "已连接真机（30004 反馈口）。点这里切到/取消跟随";
+  } else {
+    b.className = "badge sim";
+    b.innerHTML = '<span class="dot" style="color:#7c5cff"></span>'
+      + (appArmError ? "真机未连接" : "虚拟机");
+    b.title = appArmError
+      ? ("连不上真机：" + appArmError + "。点这里重试连接")
+      : "没有接真机，模型在仿真里跑。点这里尝试连接真机";
+  }
+}
+
 function setFollow(on) {
   following = on;
-  $("btnFollow").classList.toggle("on", on);
-  $("btnSim").classList.toggle("on", !on);
-  $("srcText").textContent = on ? "真机 30004（在线时）" : "仿真（滑块）";
+  renderSource();
+  const b = $("src");
+  b.onclick = () => { setFollow(!on); if (!on) poll(); };
+  if (on && !live) $("mode").textContent = "真机不在线";
 }
 
 function updateEnableUI() {
@@ -1525,7 +1939,7 @@ async function setArmEnabled(on) {
       $("enMsg").style.color = "#86efac";
       if (!on) {
         checkedPath = null;
-        $("btnSend").disabled = true;
+        $("btnDockSend").disabled = true;
       }
     } else {
       $("enMsg").textContent = "失败：" + (j.error || "未知错误");
@@ -1547,6 +1961,9 @@ async function poll() {
     live = !!s.online;
     armEnabled = !!s.enabled;
     armModeName = s.mode_name || "";
+    ARM_IP = s.ip || "";
+    appArmError = s.error || "";
+    renderSource();
     armSpeedScaling = Number(s.speed_scaling || 0);
     updateEnableUI();
     const badge = $("src");
@@ -1558,25 +1975,33 @@ async function poll() {
     tcpSpeed = s.tcp_speed_m_s || 0;
 
     if (following && live) {
-      joints = s.joints.slice();
-      target = s.joints.slice();
-      syncSliders();
-      updatePoseTable(s.pose, true);
+      // 播放 / 预览动画进行中时**不能**用真机实测角覆盖 joints：播放每帧写一个
+      // 插值角，150 ms 一次的 poll 又把它整个拽回真机当前姿态（真机没动，就是
+      // 原地那个角），画面于是在「走到第 N 点」和「起点」之间来回弹——用户看到的
+      // 「播放状态和实际状态重复渲染、来回卡」就是这个。动画期间模型归播放器管。
+      // （正常路径上 playTrace() 已经 setFollow(false)，这只是兜底。）
+      if (!PAD.playing) {
+        joints = s.joints.slice();
+        target = s.joints.slice();
+        syncSliders();
+        updatePoseTable(s.pose, true);
+      }
     } else {
       updatePoseTable(poseOf(linkFrames(joints)), false);
     }
-    const canCheck = !following;
-    $("btnCheck").disabled = !canCheck;
-    if (!canCheck || !live || !armEnabled) $("btnSend").disabled = true;
-    // 强制下发不要求「校验通过」，只要求：手动模式 + 真机在线 + 已使能
-    $("btnForce").disabled = !canCheck || !live || !armEnabled;
+    // 执行按钮的状态**只由 syncDock() 一个人决定**。
+    // 这里以前按 `!following` 把「下发 / 强制」摁死，而 syncDock() 按「已预览」放开，
+    // 两个函数每 150 ms 抢一次——用户看到的就是「按钮灰的、还没法点」。
+    // 轨迹（trace）根本不需要手动滑块，和 following 无关；只有「当前姿态」那个目标需要。
+    syncDock();
+    wizRender();
 
     if (s.hand) {
       handCurl = s.hand.curl;
-      $("handSrc").textContent = s.hand.source || "—";
-      $("handShape").textContent = s.hand.shape || "—";
+      $("handBadge").textContent = s.hand.shape || s.hand.source || "—";
     }
     if (s.cable) updateCable(s.cable);
+    if (dockTarget === "joints") syncDock();
   } catch (e) { /* 服务没起来也不白屏 */ }
 }
 
@@ -1599,7 +2024,7 @@ function drawTrail(q0, q1) {
 }
 
 async function checkPath() {
-  const btn = $("btnCheck");
+  const btn = $("btnDockCheck");
   btn.disabled = true; btn.textContent = "校验中…";
   try {
     const r = await fetch("/arm/check", {
@@ -1611,23 +2036,23 @@ async function checkPath() {
     });
     const j = await r.json();
     if (!j.ok) {
-      $("sendMsg").textContent = "校验失败：" + (j.error || "未知");
-      $("sendMsg").style.color = "#fca5a5";
+      setDockResTarget().textContent = "校验失败：" + (j.error || "未知");
+      setDockResTarget().style.color = "#fca5a5";
       return;
     }
     checkedPath = target.slice();
     const mm = (j.min_m * 1000).toFixed(0);
     const cableNote = (j.cable && j.cable.notes && j.cable.notes.length)
       ? "；" + j.cable.notes.join("；") : "";
-    $("sendMsg").textContent = (j.safe
+    setDockResTarget().textContent = (j.safe
       ? `路径安全：最小 ${mm} mm（${j.pair[0]} ↔ ${j.pair[1]}，${j.samples} 个采样点）`
       : `不通过：最小 ${mm} mm（${j.pair[0]} ↔ ${j.pair[1]}），低于红线`) + cableNote;
-    $("sendMsg").style.color = j.safe ? "#86efac" : "#fca5a5";
-    if (j.safe && !armEnabled) $("sendMsg").textContent += "；先使能机械臂";
-    $("btnSend").disabled = !j.safe || !live || !armEnabled;
+    setDockResTarget().style.color = j.safe ? "#86efac" : "#fca5a5";
+    if (j.safe && !armEnabled) setDockResTarget().textContent += "；先使能机械臂";
+    $("btnDockSend").disabled = !j.safe || !live || !armEnabled;
     drawTrail(joints, j.adjusted_joints || target);
   } catch (e) {
-    $("sendMsg").textContent = "请求失败";
+    setDockResTarget().textContent = "请求失败";
   } finally {
     btn.disabled = false; btn.textContent = "校验到当前滑块的路径";
   }
@@ -1639,8 +2064,8 @@ async function sendToRobot(force) {
       + "未使能、报警、运动中。\n\n确认工作空间里没有人，而且你清楚这条路径的间距？"
     : "真机会按 MovJ 走到这个姿态，确认工作空间里没有人？";
   if (!confirm(warn)) return;
-  $("sendMsg").textContent = force ? "强制下发中…" : "下发中…";
-  $("sendMsg").style.color = "";
+  setDockResTarget().textContent = force ? "强制下发中…" : "下发中…";
+  setDockResTarget().style.color = "";
   try {
     const r = await fetch("/arm/joints", {
       method: "POST", headers: { "Content-Type": "application/json" },
@@ -1650,19 +2075,45 @@ async function sendToRobot(force) {
     const j = await r.json();
     const mm = j.clearance && j.clearance.min_m != null
       ? "，路径最小 " + (j.clearance.min_m * 1000).toFixed(0) + " mm" : "";
-    $("sendMsg").textContent = j.moved
+    setDockResTarget().textContent = j.moved
       ? ((force ? "已强制下发 MovJ（force=true，跳过了红线）" : "已下发 MovJ") + mm)
       : ("未执行：" + (j.reason || j.error || ""));
-    $("sendMsg").style.color = j.moved ? "#86efac" : "#fca5a5";
+    setDockResTarget().style.color = j.moved ? "#86efac" : "#fca5a5";
   } catch (e) {
-    $("sendMsg").textContent = "请求失败";
+    setDockResTarget().textContent = "请求失败";
   }
 }
 
 // ---------------------------------------------------------------- 二维手绘
-const PAD = { canvas: null, ctx: null, pts: [], drawing: false, busy: false,
-              speed: 4, steps: null, durationMs: 0, previewed: false };
+// strokes = 已提交的笔画（每笔是 [u,v] 数组）；pts = 正在画的那一笔。
+// 一次 pointerdown 开一笔，pointerup 提交，笔与笔之间**不连**——连线由服务端按
+// 「竖抬 → 空中横移 → 竖落」补出来，那是另一个高度上的事。
+const PAD = { canvas: null, ctx: null, strokes: [], pts: [], drawing: false, busy: false,
+              speed: 4, steps: null, durationMs: 0, previewed: false,
+              kinds: [], tipCount: 0, airLine: null,
+              playing: false, progress: 0 };
 let padTipLine = null;
+
+/** 已有几笔（正在画的那一笔也算，只要点够了）。 */
+function padStrokeCount() {
+  return PAD.strokes.length + (PAD.pts.length >= 2 ? 1 : 0);
+}
+
+/** 画板上所有已完成的笔画 + 正在画的那一笔。 */
+function padAllStrokes() {
+  const all = PAD.strokes.map(s => s.slice());
+  if (PAD.pts.length >= 2) all.push(PAD.pts.slice());
+  return all;
+}
+
+/** 清掉「已经画出来的计划」：三维里的线、动画状态、下发按钮的门槛。 */
+function padDropPlan() {
+  padClearTip();
+  stopTrace();
+  PAD.steps = null; PAD.durationMs = 0; PAD.previewed = false;
+  PAD.kinds = []; PAD.airLine = null;
+  updatePadSendState(); syncDock();
+}
 
 function padInit() {
   const c = $("pad");
@@ -1680,7 +2131,7 @@ function padInit() {
     e.preventDefault();
     c.setPointerCapture(e.pointerId);
     PAD.drawing = true;
-    PAD.pts = [pos(e)];
+    PAD.pts = [pos(e)];          // 新的一笔；已提交的笔画留在 PAD.strokes 里
     padRedraw();
   });
   c.addEventListener("pointermove", (e) => {
@@ -1694,46 +2145,98 @@ function padInit() {
   const end = (e) => {
     if (!PAD.drawing) return;
     PAD.drawing = false;
-    if (PAD.pts.length >= 2) padPlan("preview");
+    if (PAD.pts.length >= 2) {
+      PAD.strokes.push(PAD.pts.slice());      // 这一笔画完了，提交
+      PAD.pts = [];
+      padPlan("preview");
+    } else {
+      PAD.pts = [];
+    }
+    padRedraw();
   };
   c.addEventListener("pointerup", end);
   c.addEventListener("pointercancel", end);
   c.addEventListener("pointerleave", end);
-  fetch("/arm/trace/config").then((r) => r.json()).then((c) => {
-    if (c && c.ok) { PAD.cfg = c; buildPaperRegion(); }
-  }).catch(() => {});
-  $("btnPadClear").onclick = () => { PAD.pts = []; padClearTip(); padRedraw();
-    stopTrace(); PAD.steps = null; PAD.durationMs = 0; PAD.previewed = false;
-    $("padMsg").textContent = "已清空"; updatePadSendState(); };
+  $("btnPadClear").onclick = () => { PAD.strokes = []; PAD.pts = []; padDropPlan();
+    padRedraw();
+    $("padMsg").textContent = "—"; $("padStat").textContent = "—"; };
+  $("btnPadUndo").onclick = () => {
+    if (PAD.pts.length >= 2) { PAD.pts = []; }       // 正在画的这一笔先撤掉
+    else if (PAD.strokes.length) { PAD.strokes.pop(); }
+    else return;
+    padDropPlan(); padRedraw();
+    if (padAllStrokes().length) padPlan("preview");
+    else { $("padStat").textContent = "—"; $("padMsg").textContent = "已撤销，画板空了"; }
+  };
   $("btnPadHome").onclick = () => padHome();
+  $("btnPadReset").onclick = () => padReset();
   $("btnPadPreview").onclick = () => padPlan("preview");
-  $("btnPadDemo").onclick = () => padPlan("play");
-  $("btnPadSend").onclick = () => padSend();
+  $("btnHanziPlan").onclick = () => hanziPlan();
+  if ($("btnTeachDrag")) $("btnTeachDrag").onclick = () => teachToggleDrag();
+  if ($("btnTeachHeight")) $("btnTeachHeight").onclick = () => teachHeight();
+  if ($("btnWizSend")) $("btnWizSend").onclick = () => wizSend();
+  document.querySelectorAll(".wiz > .wh").forEach((w) => {
+    w.onclick = () => w.parentElement.classList.toggle("open");
+  });
+  // ?auto=永 —— 载入后自动按这个字走一遍规划，用来远程自检整条链路。
+  const autoText = new URLSearchParams(location.search).get("auto");
+  if (autoText && $("txtHanzi")) {
+    $("txtHanzi").value = autoText;
+    setTimeout(() => hanziPlan(), 600);
+  }
+  if ($("btnTeachCorner")) $("btnTeachCorner").onclick = () => teachCorner();
+  if ($("btnTeachSolve")) $("btnTeachSolve").onclick = () => teachSolve();
+  if ($("btnTeachClear")) $("btnTeachClear").onclick = () => teachClear();
+  if ($("btnTeachApply")) $("btnTeachApply").onclick = () => teachApply();
+  if ($("btnTeachForget")) $("btnTeachForget").onclick = () => teachForget();
+  if ($("btnPenState")) $("btnPenState").onclick = () => penRefresh(true);
+  if ($("btnPenGrasp")) $("btnPenGrasp").onclick = () => penGrasp();
+  if ($("btnPenUpright")) $("btnPenUpright").onclick = () => penUpright();
+  if ($("btnPenTune")) $("btnPenTune").onclick = () => penTune();
+  if ($("btnPenSave")) $("btnPenSave").onclick = () => penSave();
+  if ($("btnPenTouch")) $("btnPenTouch").onclick = () => penTouch();
+  if ($("btnPenClearTouches")) $("btnPenClearTouches").onclick = () => {
+    PEN.touches = []; penSay("触点已清空");
+  };
+  if ($("btnPenSolve")) $("btnPenSolve").onclick = () => penSolve();
+  penRefresh(false);
+  if ($("txtHanzi")) {
+    $("txtHanzi").addEventListener("keydown", (e) => {
+      if (e.key === "Enter") { e.preventDefault(); hanziPlan(); }
+    });
+  }
   document.querySelectorAll("button.cam").forEach((b) => {
     b.onclick = () => setCamPreset(b.dataset.cam);
   });
   $("cbPadPaper").onchange = (e) => {
     if (PAD.paperLine) PAD.paperLine.visible = e.target.checked;
   };
+  // 「方向」四选一：替代原来的两个镜像复选框 + 对调按钮
   const replan = () => {
     if (PAD.cfg) { PAD.cfg.mirror = { x: $("cbMirrorX").checked, y: $("cbMirrorY").checked }; }
     buildPaperRegion();
-    if (PAD.pts.length >= 2) padPlan("preview");
+    if (padAllStrokes().length) padPlan("preview");
   };
-  $("cbMirrorX").onchange = replan;
-  $("cbMirrorY").onchange = replan;
-  $("btnPadFlip").onclick = () => {
-    const a = $("cbMirrorX").checked, b = $("cbMirrorY").checked;
-    $("cbMirrorX").checked = b; $("cbMirrorY").checked = a;
-    replan();
-  };
+  document.querySelectorAll("[data-dir]").forEach((b) => {
+    b.onclick = () => {
+      document.querySelectorAll("[data-dir]").forEach((x) => x.classList.remove("on"));
+      b.classList.add("on");
+      const d = b.dataset.dir;
+      $("cbMirrorX").checked = (d === "x" || d === "xy");
+      $("cbMirrorY").checked = (d === "y" || d === "xy");
+      $("mirrorStat").textContent = b.textContent;
+      replan();
+    };
+  });
   document.querySelectorAll("button.spd").forEach((b) => {
     b.onclick = () => {
       document.querySelectorAll("button.spd").forEach((x) => x.classList.remove("on"));
       b.classList.add("on");
       PAD.speed = Number(b.dataset.spd) || 0;
-      // 正在播就按新倍速重播，不用再点一次"演示"
-      if (PAD.steps && PAD.playing) startPadPlayback();
+      $("spdStat").textContent = b.textContent;
+      // 正在播就按新倍速**接着**播（resume），不用再点一次「播放」，
+      // 也不会把动画拽回起点
+      if (PAD.steps && PAD.playing) startPadPlayback({ resume: true });
       else updatePadSpeedHint();
     };
   });
@@ -1742,33 +2245,87 @@ function padInit() {
 function padClearTip() {
   if (padTipLine) { world.remove(padTipLine); padTipLine.geometry.dispose(); padTipLine = null; }
   if (PAD.ghostLine) { world.remove(PAD.ghostLine); PAD.ghostLine.geometry.dispose(); PAD.ghostLine = null; }
+  if (PAD.airLine) { world.remove(PAD.airLine); PAD.airLine.geometry.dispose(); PAD.airLine = null; }
+  if (PAD.penLine) { world.remove(PAD.penLine); PAD.penLine.geometry.dispose(); PAD.penLine = null; }
   PAD.tipCount = 0;
+}
+
+// 把「笔」画出来：法兰 → 笔尖的一根线，外加指尖的一个小十字。
+//
+// 为什么一定要画：笔尖那 3 个数是**毫米级的工具系坐标**，正负号错了画面
+// 看上去一样（都是一个点），但真机上笔会戳进纸里或者悬在半空。画出这条线，
+// 「笔尖在指尖下面还是上面」一眼就能看出来，不用拿臂去试。
+function padShowPen(fran, tipTool) {
+  if (PAD.penLine) { world.remove(PAD.penLine); PAD.penLine.geometry.dispose(); PAD.penLine = null; }
+  if (!fran || !tipTool) return;
+  // 工具系 +Z 沿工具轴指向指尖：Δbase = R · tip_tool
+  const r = fran.rpy.map((d) => d * Math.PI / 180);
+  const cr = Math.cos(r[0]), sr = Math.sin(r[0]);
+  const cp = Math.cos(r[1]), sp = Math.sin(r[1]);
+  const cy = Math.cos(r[2]), sy = Math.sin(r[2]);
+  const R = [
+    [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+    [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+    [-sp, cp * sr, cp * cr],
+  ];
+  const d = [0, 1, 2].map((i) => (R[i][0] * tipTool[0] + R[i][1] * tipTool[1]
+    + R[i][2] * tipTool[2]) / 1000);
+  const a = new THREE.Vector3(fran.pos[0] / 1000, fran.pos[1] / 1000, fran.pos[2] / 1000);
+  const b = new THREE.Vector3(a.x + d[0], a.y + d[1], a.z + d[2]);
+  const g = new THREE.BufferGeometry().setFromPoints([a, b]);
+  PAD.penLine = new THREE.Line(g, new THREE.LineBasicMaterial({ color: 0xff7bd5 }));
+  world.add(PAD.penLine);
+  PAD.penTip = b;
 }
 
 // 纸面区域画进三维场景：画布上的框，在桌面上就是这个矩形
 function buildPaperRegion() {
   const cfg = PAD.cfg;
   if (!cfg || !cfg.region) return;
-  const [x0, x1] = cfg.region.x;
-  const [y0, y1] = cfg.region.y;
-  const z = (cfg.paper_z || 250) / 1000;
-  const pts = [
-    new THREE.Vector3(x0 / 1000, y0 / 1000, z),
-    new THREE.Vector3(x1 / 1000, y0 / 1000, z),
-    new THREE.Vector3(x1 / 1000, y1 / 1000, z),
-    new THREE.Vector3(x0 / 1000, y1 / 1000, z),
-    new THREE.Vector3(x0 / 1000, y0 / 1000, z),
-  ];
+  if (PAD.paperLine) { world.remove(PAD.paperLine); PAD.paperLine.geometry.dispose();
+    PAD.paperLine = null; }
+  const useQuad = !!(PAD.area && PAD.area.ready && PAD.area.corners
+                     && PAD.area.corners.length === 4);
+  const z = (useQuad ? PAD.area.flange_z : (cfg.paper_z || 250)) / 1000;
+  let pts, x0, x1, y0, y1;
+  if (useQuad) {
+    // 教过的纸是真四边形：可能斜着摆、也可能不在旧矩形的范围里。
+    // 还按轴对齐矩形画，框和实际的纸对不上——人对着一块空桌面写字。
+    const ring = PAD.area.corners.map((c) =>
+      new THREE.Vector3(c[0] / 1000, c[1] / 1000, z));
+    pts = ring.concat([ring[0]]);
+    x0 = Math.min(...PAD.area.corners.map((c) => c[0]));
+    x1 = Math.max(...PAD.area.corners.map((c) => c[0]));
+    y0 = Math.min(...PAD.area.corners.map((c) => c[1]));
+    y1 = Math.max(...PAD.area.corners.map((c) => c[1]));
+  } else {
+    [x0, x1] = cfg.region.x;
+    [y0, y1] = cfg.region.y;
+    pts = [
+      new THREE.Vector3(x0 / 1000, y0 / 1000, z),
+      new THREE.Vector3(x1 / 1000, y0 / 1000, z),
+      new THREE.Vector3(x1 / 1000, y1 / 1000, z),
+      new THREE.Vector3(x0 / 1000, y1 / 1000, z),
+      new THREE.Vector3(x0 / 1000, y0 / 1000, z),
+    ];
+  }
   const g = new THREE.BufferGeometry().setFromPoints(pts);
   PAD.paperLine = new THREE.Line(g, new THREE.LineBasicMaterial({
     color: 0x7c5cff, transparent: true, opacity: 0.85 }));
   world.add(PAD.paperLine);
 
-  // 画布左上角在纸面上的真实位置：用一个红球标出来，方便对方向
-  const mirrorX = $("cbMirrorX") && $("cbMirrorX").checked;
-  const mirrorY = $("cbMirrorY") && $("cbMirrorY").checked;
-  const cx = (mirrorX ? x1 : x0) / 1000;
-  const cy = (mirrorY ? y0 : y1) / 1000;
+  // 画布左上角在纸面上的真实位置：用一个红球标出来，方便对方向。
+  // 教过工作区时直接用教的那个左上角——这才是画布的 (0,0)。
+  let cx, cy;
+  if (useQuad) {
+    cx = PAD.area.corners[0][0] / 1000;
+    cy = PAD.area.corners[0][1] / 1000;
+  } else {
+    const mirrorX = $("cbMirrorX") && $("cbMirrorX").checked;
+    const mirrorY = $("cbMirrorY") && $("cbMirrorY").checked;
+    cx = (mirrorX ? x1 : x0) / 1000;
+    cy = (mirrorY ? y0 : y1) / 1000;
+  }
   if (PAD.cornerBall) { world.remove(PAD.cornerBall); }
   if (typeof THREE.SphereGeometry === "function") {
     const ball = new THREE.Mesh(
@@ -1780,8 +2337,16 @@ function buildPaperRegion() {
   } else {
     PAD.cornerAnchor = new THREE.Vector3(cx, cy, z);   // 测试桩没有 Mesh，退化成点
   }
-  $("padRegion").textContent = "x " + x0 + ".." + x1 + "  y " + y0 + ".." + y1
-    + "  z=" + (cfg.paper_z || 250);
+  if (useQuad) {
+    const a = PAD.area;
+    $("padRegion").textContent = (a.tilted ? "纸面（斜 " + a.skew_deg.toFixed(0) + "°）  "
+                                            : "纸面  ")
+      + a.width_mm.toFixed(0) + "×" + a.height_mm.toFixed(0) + " mm"
+      + "  z=" + a.flange_z.toFixed(1);
+  } else {
+    $("padRegion").textContent = "x " + x0 + ".." + x1 + "  y " + y0 + ".." + y1
+      + "  z=" + (cfg.paper_z || 250);
+  }
 }
 
 // 画布：纸面网格 + 已画的线 + 反解回来的指尖轨迹（两者应该重合）
@@ -1790,24 +2355,50 @@ function padRedraw() {
   if (!c || !PAD.ctx) return;
   const W = c.width, H = c.height, g = PAD.ctx;
   g.clearRect(0, 0, W, H);
+  // 网格按**纸的真实宽高比**分格：教过工作区之后，画板上的比例要和实际那张纸
+  // 对得上，否则「画个圆」到了纸上会变成椭圆。
+  let nx = 6, ny = 6;
+  if (PAD.area && PAD.area.ready && PAD.area.width_mm > 0 && PAD.area.height_mm > 0) {
+    const ratio = PAD.area.width_mm / PAD.area.height_mm;   // 纸的宽/高
+    const canvasRatio = W / H;
+    if (ratio >= canvasRatio) ny = Math.max(2, Math.round(nx * canvasRatio / ratio));
+    else nx = Math.max(2, Math.round(ny * ratio / canvasRatio));
+  }
   g.strokeStyle = "#1b2740"; g.lineWidth = 1;
-  for (let i = 1; i < 6; i++) {
-    const x = W * i / 6, y = H * i / 6;
+  for (let i = 1; i < nx; i++) {
+    const x = W * i / nx;
     g.beginPath(); g.moveTo(x, 0); g.lineTo(x, H); g.stroke();
+  }
+  for (let i = 1; i < ny; i++) {
+    const y = H * i / ny;
     g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke();
   }
-  if (PAD.pts.length < 2) return;
-  g.strokeStyle = "#5b9bff"; g.lineWidth = 2; g.lineJoin = "round";
-  g.beginPath();
-  PAD.pts.forEach((p, i) => {
-    const x = p[0] * W, y = p[1] * H;
-    if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+  const done = PAD.strokes, live = PAD.pts;
+  if (!done.length && live.length < 2) return;
+  g.lineJoin = "round"; g.lineCap = "round";
+  const drawStroke = (pts, style, width) => {
+    if (pts.length < 2) return;
+    g.strokeStyle = style; g.lineWidth = width;
+    g.beginPath();
+    pts.forEach((p, i) => {
+      const x = p[0] * W, y = p[1] * H;
+      if (i === 0) g.moveTo(x, y); else g.lineTo(x, y);
+    });
+    g.stroke();
+  };
+  done.forEach((s) => drawStroke(s, "#5b9bff", 2));
+  drawStroke(live, "#93c5fd", 2);          // 正在画的那一笔浅一点
+  // 每一笔的起点画个小点：多笔时靠它数笔顺
+  done.concat(live.length >= 2 ? [live] : []).forEach((s) => {
+    const x = s[0][0] * W, y = s[0][1] * H;
+    g.fillStyle = "#86efac";
+    g.beginPath(); g.arc(x, y, 2.6, 0, Math.PI * 2); g.fill();
   });
-  g.stroke();
 }
 
 async function padPlan(mode) {
-  if (PAD.busy || PAD.pts.length < 2) return;
+  const strokes = padAllStrokes();
+  if (PAD.busy || !strokes.length) return;
   const play = mode === "play";
   PAD.busy = true;
   $("padMsg").textContent = "规划中…";
@@ -1815,7 +2406,7 @@ async function padPlan(mode) {
   try {
     const r = await fetch("/arm/trace", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ points: PAD.pts, apply: false,
+      body: JSON.stringify({ strokes: strokes, apply: false,
                              closed: $("cbPadClosed").checked,
                              home: $("cbHome").checked,
                              hand_pose: $("selHandPose").value,
@@ -1829,29 +2420,43 @@ async function padPlan(mode) {
       return;
     }
     const rep = j.report;
-    $("padMsg").textContent = rep.n_joints + " 点 / " + rep.length_mm + " mm / "
+    $("padMsg").textContent = (rep.n_strokes || 1) + " 笔 / " + rep.n_joints + " 点 / "
+      + rep.length_mm + " mm 书写 + " + (rep.travel_mm || 0) + " mm 空中 / "
       + rep.duration_s + " s（失败 " + rep.failed + "）";
     $("padMsg").style.color = (rep.failed || (j.warnings || []).length) ? "#fbbf24" : "#86efac";
+    $("padStat").textContent = (rep.n_strokes || 1) + " 笔 · " + rep.n_joints + " 点";
     if (j.config) {
-      $("padRegion").textContent = "x " + j.config.region.x[0] + ".." + j.config.region.x[1]
-        + "  y " + j.config.region.y[0] + ".." + j.config.region.y[1];
+      const e = trace2dRegionText(j.config);
+      if (e) $("padRegion").textContent = e;
     }
-    padShowTip(j.tip_path || []);
+    PAD.kinds = j.kinds || [];
+    padShowTip(j.tip_path || [], j.z_write, j.z_travel);
     PAD.steps = j.steps || [];
+    // 把这支笔画出来：法兰 → 笔尖。方向对不对肉眼就能判，不用拿臂去试。
+    // 步骤里只有关节角，法兰位姿要在前端用同一套正解算出来。
+    if (PAD.steps.length && PAD.steps[0].joints) {
+      const pose = poseOf(linkFrames(PAD.steps[0].joints));
+      padShowPen({ pos: pose.slice(0, 3), rpy: pose.slice(3) },
+                 PAD.cfg && PAD.cfg.tip_effective);
+    }
     PAD.durationMs = Math.max(800, (j.report && j.report.duration_s || 8) * 1000);
     PAD.previewed = true;
+    setStep(2);
     // 预览 = 只把路径和起点摆出来，不动；播放 = 按倍速走一遍
     if (play) {
       $("padMsg").textContent += "  · 播放中";
       startPadPlayback();
     } else {
       // 预览 = 只把整条轨迹画在三维工作区里，机械臂**原地不动**。
-      // 确认之后才播放动画 / 下发真机。
       stopTrace();
       padTraceTo(PAD.steps.length - 1);
       $("padMsg").textContent += "  · 轨迹已画出，臂未动";
     }
+    setDockRes("已规划 " + rep.n_joints + " 点 · " + rep.length_mm + " mm"
+      + (rep.failed ? " · 失败 " + rep.failed : " · 失败 0"), rep.failed ? "#fbbf24" : "#86efac");
+    setDockProg(1);
     updatePadSendState();
+    syncDock();
   } catch (e) {
     $("padMsg").textContent = "请求失败：" + ((e && e.message) || e);
     $("padMsg").style.color = "#fca5a5";
@@ -1862,16 +2467,45 @@ async function padPlan(mode) {
 
 // 把反解回来的指尖轨迹画进三维视图（米制，和世界坐标一致）。
 // 两层的走法：灰色虚线是"要走的整条"，绿色实线随着动画一截截长出来。
-function padShowTip(tipPath) {
+function trace2dRegionText(cfg) {
+  if (!cfg || !cfg.region) return "";
+  return "x " + cfg.region.x[0] + "…" + cfg.region.x[1]
+    + "  y " + cfg.region.y[0] + "…" + cfg.region.y[1];
+}
+
+// 计划路径分两层画：纸面上的书写段（琥珀实线）+ 空中的抬笔/横移（青色虚线）。
+// 两个高度在三维里必须**看得见**——否则「抬笔多高」就是个只能靠想象的参数。
+function padShowTip(tipPath, zWrite, zTravel) {
   padClearTip();
   if (!tipPath.length) return;
   const pts = tipPath.map((p) => new THREE.Vector3(p[0] / 1000, p[1] / 1000, p[2] / 1000));
+  const kinds = PAD.kinds || [];
+  const isAir = (i) => kinds[i] && kinds[i] !== "write";
+  const zLow = (zWrite != null) ? zWrite / 1000 : null;
+  const zHigh = (zTravel != null) ? zTravel / 1000 : null;
 
+  // ① 整条路线：灰色虚线，告诉你笔一共要走哪些地方
   const ghost = new THREE.BufferGeometry().setFromPoints(pts);
   PAD.ghostLine = new THREE.Line(ghost, new THREE.LineDashedMaterial({
     color: 0x3d5a80, dashSize: 0.006, gapSize: 0.004, transparent: true, opacity: 0.9 }));
   if (PAD.ghostLine.computeLineDistances) PAD.ghostLine.computeLineDistances();
   world.add(PAD.ghostLine);
+
+  // ② 抬高到空中的那一段：单独一条青色线，画在高处，和纸面分得开
+  if (zHigh != null && kinds.length === pts.length) {
+    const air = [];
+    for (let i = 0; i < pts.length; i++) {
+      if (isAir(i) || (i > 0 && isAir(i - 1))) {
+        air.push(new THREE.Vector3(pts[i].x, pts[i].y, zHigh));
+      }
+    }
+    if (air.length >= 2) {
+      const ag = new THREE.BufferGeometry().setFromPoints(air);
+      PAD.airLine = new THREE.Line(ag, new THREE.LineBasicMaterial({
+        color: 0x22d3ee, transparent: true, opacity: 0.7 }));
+      world.add(PAD.airLine);
+    }
+  }
 
   const g = new THREE.BufferGeometry().setFromPoints(pts);
   // 计划中的轨迹用琥珀色；真正走起来（仿真播放 / 真机）才切成绿色。
@@ -1880,6 +2514,9 @@ function padShowTip(tipPath) {
   if (g.setDrawRange) g.setDrawRange(0, 1);     // 先只画起点，随动画长出来
   world.add(padTipLine);
   PAD.tipCount = pts.length;
+  if (zLow != null) {
+    $("padRegion").textContent += "  书写 z=" + zWrite + " / 抬笔 z=" + zTravel;
+  }
 }
 
 // 动画走到第 k 段时，绿色轨迹长到第 k 个点
@@ -1890,21 +2527,525 @@ function padTraceTo(k) {
   g.setDrawRange(0, Math.max(2, Math.min(PAD.tipCount, k + 1)));
 }
 
-async function padSend() {
-  if (PAD.busy || PAD.pts.length < 2) return;
-  if (!confirm("真机会沿这条线走，确认工作空间里没有人、纸面已空？")) return;
+// ---------------------------------------------------------------- 拖动示教工作区
+//
+// 这是**最省事**的一条路：不用知道笔尖偏移是多少。书写时笔杆姿态不变，
+// 所以「笔尖 - 法兰」是个常数偏移；四个角都让笔尖碰到纸，就把
+// 区域、高度、朝向一次全定下来了。
+//
+// 唯一的硬要求：**四个角的姿态必须一样**。姿态一变，「R·t 是常数」这个前提
+// 就不成立，笔尖高度会随姿态漂。所以每次只掰位置、不翻手腕。
+// 两个薄封装：只在这里判 HTTP 状态，别处的错误信息才统一。
+async function jget(url) {
+  const r = await fetch(url);
+  const j = await r.json();
+  if (!r.ok && j && j.error) throw new Error(j.error);
+  return j;
+}
+async function jpost(url, body) {
+  const r = await fetch(url, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body || {}),
+  });
+  const j = await r.json();
+  if (!r.ok && j && j.error) throw new Error(j.error);
+  return j;
+}
+const TEACH = { poses: 0, next: "tl", dragging: false, live: false, area: null };
+const TEACH_LABEL = { tl: "左上", tr: "右上", br: "右下", bl: "左下" };
+
+function teachSay(msg, color) {
+  const el = $("teachMsg");
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = color || "";
+}
+
+function teachRender(j) {
+  TEACH.poses = j.done || 0;
+  TEACH.next = j.next || null;
+  TEACH.dragging = !!j.dragging;
+  TEACH.live = !!j.live;
+  TEACH.active = !!j.active;
+  // 工作区一有变化就重画纸面：3D 的框、画板网格、文字读数都得跟着走，
+  // 否则界面上还是那块手填的旧矩形，跟实际的纸对不上。
+  const changed = JSON.stringify(j.area || null) !== JSON.stringify(TEACH.area || null);
+  TEACH.area = j.area || null;
+  PAD.area = TEACH.area;
+  if (changed) {
+    buildPaperRegion();
+    if (typeof padRedraw === "function") padRedraw();
+  }
+  const seq = [];
+  for (const k of ["tl", "br"]) {
+    const i = ["tl", "br"].indexOf(k);
+    seq.push((i < TEACH.poses ? "✓ " : (i === TEACH.poses ? "▶ " : "· ")) + TEACH_LABEL[k]);
+  }
+  if ($("teachSeq")) $("teachSeq").textContent = seq.join("   ");
+  if ($("btnTeachDrag")) {
+    $("btnTeachDrag").textContent = TEACH.dragging ? "退出拖动（保持姿态）" : "进入拖动";
+    $("btnTeachDrag").style.color = TEACH.dragging ? "#86efac" : "";
+  }
+  if ($("btnTeachCorner")) {
+    const nx = TEACH_LABEL[TEACH.next] || "";
+    $("btnTeachCorner").disabled = TEACH.poses >= 2;
+    $("btnTeachCorner").textContent = TEACH.poses >= 2 ? "两角已记" : "记下" + nx + "角";
+  }
+  if ($("btnTeachSolve")) $("btnTeachSolve").disabled = TEACH.poses < 2;
+  if (!TEACH.live && $("teachMsg") && !$("teachMsg").textContent) {
+    teachSay("演示模式：跳过 1、2 步，直接从「规划轨迹」开始；真机接入后再标定。", "#fbbf24");
+  }
+}
+
+async function teachRefresh() {
+  try {
+    const j = await (await fetch("/teach/state")).json();
+    teachRender(j);
+    const a = j.area || {};
+    if ($("btnTeachApply")) $("btnTeachApply").disabled = !a.ready;
+    if ($("btnTeachForget")) $("btnTeachForget").disabled = !a.ready;
+    if (a && a.ready) {
+      const head = j.active ? "在用：" : "已标定但**没在用**：";
+      const detail = "纸 " + a.width_mm.toFixed(0) + "×" + a.height_mm.toFixed(0)
+        + " mm，法兰 z=" + a.flange_z.toFixed(1)
+        + "，不平度 " + a.flatness_mm.toFixed(1) + " mm"
+        + (a.tilted ? "，斜 " + a.skew_deg.toFixed(0) + "°" : "");
+      const probs = (j.problems || []);
+      teachSay(head + detail + (probs.length ? " · " + probs.join("；") : ""),
+        j.active ? (a.flatness_mm > 3 ? "#fbbf24" : "#86efac") : "#fca5a5");
+    } else {
+      if ($("btnTeachApply")) $("btnTeachApply").disabled = true;
+      if ($("btnTeachForget")) $("btnTeachForget").disabled = true;
+      teachSay("还没标定过工作区", "#fbbf24");
+    }
+  } catch (e) { /* 服务还没起来 */ }
+}
+
+async function teachToggleDrag() {
+  try {
+    const r = await fetch("/arm/drag", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ on: !TEACH.dragging })
+    });
+    const j = await r.json();
+    if (!j.ok) { teachSay("拖动切换失败：" + (j.error || "未知"), "#fca5a5"); return; }
+    TEACH.dragging = !!j.on;
+    armDragging = !!j.on;
+    teachSay(TEACH.dragging
+      ? "已进入拖动：用手掰到纸的" + (TEACH_LABEL[TEACH.next] || "") + "角，笔尖刚好碰到纸面"
+      : "已退出拖动（姿态保持住），现在可以「记下这个角」", "#86efac");
+    teachRefresh();
+  } catch (e) {
+    teachSay("拖动切换失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+async function teachCorner() {
+  try {
+    const j = await (await fetch("/teach/corner", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    })).json();
+    if (!j.ok) { teachSay(j.error || "记不了", "#fca5a5"); teachRender(j); return; }
+    teachRender(j);
+    const done = j.done || 0;
+    if (done >= 2) {
+      // 两个对角点齐了：直接求解并落盘，不用再点一次按钮。
+      teachSay("两个对角点齐了，正在求解工作区…", "#86efac");
+      teachSolve();
+      return;
+    }
+    teachSay("记下第 " + done + " 个角。下一个：" + (TEACH_LABEL[j.next] || "—")
+      + "（掰过去，笔尖刚好碰到纸面、笔杆保持竖直，再点「记下"
+      + (TEACH_LABEL[j.next] || "") + "角」）");
+  } catch (e) {
+    teachSay("记角失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+async function teachSolve() {
+  try {
+    const w = Number(($("numAspectW") || {}).value) || 297;
+    const h = Number(($("numAspectH") || {}).value) || 210;
+    const j = await (await fetch("/teach/solve", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ save: true, aspect: w / h })
+    })).json();
+    if (!j.ok) { teachSay(j.error || "标定失败", "#fca5a5"); return; }
+    const warn = (j.warnings || []);
+    teachSay("纸 " + j.width_mm.toFixed(0) + "×" + j.height_mm.toFixed(0)
+      + " mm，桌子转了 " + j.rot_deg.toFixed(1) + "°，法兰 z=" + j.flange_z.toFixed(1)
+      + "，不平度 " + j.flatness_mm.toFixed(1) + " mm"
+      + (warn.length ? " · " + warn.join("；") : " · 已写进参数，规划立刻用它"),
+      warn.length ? "#fbbf24" : "#86efac");
+    teachRefresh();
+    loadConfig(false);
+  } catch (e) {
+    teachSay("标定失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+// 把已标定的工作区重新装回参数。改了参数、换了机器、或者只是发现
+// 「按法兰高度」被关掉了——都用这个，不要手改那两个开关。
+async function teachApply() {
+  try {
+    const j = await jpost("/teach/apply", {});
+    if (!j.ok) {
+      teachSay(j.error || (j.problems || []).join("；") || "重置失败", "#fca5a5");
+      return;
+    }
+    const a = j.area || {};
+    teachSay("已重置到标定工作区：" + a.width_mm.toFixed(0) + "×"
+      + a.height_mm.toFixed(0) + " mm，法兰 z=" + a.flange_z.toFixed(1), "#86efac");
+    await teachRefresh();
+    loadConfig(false);
+  } catch (e) {
+    teachSay("重置失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+// 忘掉工作区：换纸、换桌子。**同时关掉那两个开关**——只删文件的话，
+// 参数还停在「按法兰高度」上，那是给旧纸用的。
+async function teachForget() {
+  try {
+    const j = await jpost("/teach/forget", {});
+    teachSay("已忘掉工作区" + (j.removed ? "" : "（本来就没有文件）")
+      + "，参数已退回手填矩形", "#fbbf24");
+    await teachRefresh();
+    loadConfig(false);
+  } catch (e) {
+    teachSay("忘掉失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+async function teachClear() {
+  try {
+    const j = await (await fetch("/teach/clear", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({})
+    })).json();
+    teachRender(j);
+    teachSay("已清空，从左上角重新开始");
+  } catch (e) {
+    teachSay("清空失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+// ---------------------------------------------------------------- 写字高度（第 2 步）
+//
+// 直写（笔杆竖直）时「笔尖-法兰」是常数偏移，写字高度就是**此刻的法兰 z**。
+// 所以定高度不需要标笔尖：拖动示教把笔按到纸面上，点一下按钮就行。
+async function teachHeight() {
+  const el = $("heightMsg");
+  const say = (m, c) => { if (el) { el.textContent = m; el.style.color = c || ""; } };
+  if (!live) { say("演示模式：不用定高度；真机接入后拖动示教来定。", "#fbbf24"); return; }
+  say("读取中…");
+  try {
+    const j = await jpost("/teach/height", {});
+    if (!j.ok) { say(j.error || "定高度失败", "#fca5a5"); return; }
+    say("写字高度已定：法兰 z=" + Number(j.flange_z).toFixed(1) + " mm"
+      + (j.applied ? "（已写进参数，规划立刻用）"
+                   : "（工作区还没标定——高度先记着，做完第 1 步一起生效）"),
+      j.applied ? "#86efac" : "#fbbf24");
+    teachRefresh();
+  } catch (e) {
+    say("定高度失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+// ---------------------------------------------------------------- 4 步向导状态
+//
+// 界面只有一条主线：① 工作区两角 → ② 写字高度 → ③ 规划 → ④ 执行。
+// 演示模式（真机不在线）自动跳过 1、2，从规划开始；每完成一步自动展开下一步。
+const WIZ = { cur: -1, note3: null };
+
+function wizSet(i, cls, stat) {
+  const el = $("wiz" + i);
+  if (!el) return;
+  const open = el.classList.contains("open");
+  el.className = "wiz" + (cls ? " " + cls : "") + (open ? " open" : "");
+  const s = el.querySelector(".s");
+  if (s) { s.textContent = stat; s.title = stat; }
+}
+
+function wizRender() {
+  if (!$("wiz1")) return;
+  const demo = !live;
+  if ($("wizMode")) {
+    $("wizMode").textContent = demo ? "演示模式" : "真机";
+    $("wizMode").style.color = demo ? "#a5b4fc" : "#4ade80";
+  }
+  const a = TEACH.area;
+  const cal = !demo && a && a.ready && TEACH.active;
+
+  let c1, s1;
+  if (demo) { c1 = "skip"; s1 = "跳过"; }
+  else if (cal) { c1 = "done"; s1 = a.width_mm.toFixed(0) + "×" + a.height_mm.toFixed(0) + " mm"; }
+  else if (a && a.ready) { c1 = "warn"; s1 = "已标定·未启用"; }
+  else { c1 = ""; s1 = "拖动示教：左上 → 右下"; }
+  wizSet(1, c1, s1);
+
+  let c2, s2;
+  if (demo) { c2 = "skip"; s2 = "跳过"; }
+  else if (cal) { c2 = "done"; s2 = "写字高度 z=" + a.flange_z.toFixed(1); }
+  else { c2 = ""; s2 = "拖动示教按笔到纸面"; }
+  wizSet(2, c2, s2);
+
+  const nSteps = (PAD.steps && PAD.steps.length) || 0;
+  // note3 = 瞬时状态（规划中/失败）。轮询 150ms 一次会把默认文案盖回去，
+  // 「规划中…」闪一下就没了、看起来就是「点了没反应」——所以先锁存，规划成功才清。
+  const s3 = WIZ.note3 && !nSteps
+    ? WIZ.note3
+    : (nSteps ? "已规划 " + nSteps + " 段" : "写字或手绘后点「预览」");
+  wizSet(3, nSteps ? "done" : "", s3);
+
+  let c4 = "", s4 = "待命";
+  if (PAD.playing) { c4 = "now"; s4 = "执行中…"; }
+  else if (nSteps) { s4 = "可下发"; }
+  wizSet(4, c4, s4);
+
+  // 当前步 = 第一个没做完的；换步时自动收起做完的、展开当前的。
+  const cur = (c1 === "done" || c1 === "skip" || c1 === "warn")
+    ? ((c2 === "done" || c2 === "skip") ? 3 : 2) : 1;
+  if (WIZ.cur !== cur) {
+    WIZ.cur = cur;
+    for (let i = 1; i <= 4; i++) {
+      const el = $("wiz" + i);
+      if (el) el.classList.toggle("open", i === cur);
+    }
+  }
+}
+
+// 第 4 步的「开始写」只是入口：真正的校验/下发仍在底部动作台，两边不重复造轮子。
+function wizSend() {
+  const b = $("btnDockSend");
+  if (b && !b.disabled) { b.click(); return; }
+  const msg = $("padMsg");
+  if (msg) {
+    msg.textContent = !(PAD.steps && PAD.steps.length)
+      ? "先在第 3 步规划：输入字点「写字」，或手绘后点「预览」"
+      : "真机不在线或未使能：演示模式只能预览动画";
+  }
+}
+
+// ---------------------------------------------------------------- 握笔与笔尖
+//
+// 两件互相独立的事，顺序不能反：
+//   ① 手势——手怎么捏住笔。用「自动微调」逐指慢合，看它自己在哪一度停住；
+//   ② 笔尖——笔在手里的位置。现场点 3 个以上触点，用触纸法解出来。
+// 没做②就写字，等于在用「指尖」当「笔尖」，笔会戳进纸里一整个笔杆的长度。
+const PEN = { grip: null, touches: [], live: false };
+
+function penSay(msg, color) {
+  const el = $("penMsg");
+  if (!el) return;
+  el.textContent = msg;
+  el.style.color = color || "";
+}
+
+async function penRefresh(verbose) {
+  try {
+    const j = await jget("/pen/state");
+    PEN.grip = j.grip || null;
+    PEN.live = !!j.live;
+    if (PEN.grip) {
+      $("numTipX").value = PEN.grip.tip_tool[0];
+      $("numTipY").value = PEN.grip.tip_tool[1];
+      $("numTipZ").value = PEN.grip.tip_tool[2];
+    }
+    if (verbose) {
+      const g = PEN.grip || {};
+      penSay("笔尖 (" + (g.tip_tool || []).join(", ") + ") mm，"
+        + "伸出指尖 " + (g.extend_mm != null ? g.extend_mm : "?") + " mm，"
+        + "来源 " + (g.source || "default")
+        + (g.residual_mm != null ? "，标定残差 " + g.residual_mm + " mm" : ""),
+        g.source === "calibrated" ? "#86efac" : "#fbbf24");
+    }
+    // 用当前的笔把这个姿态画出来：方向对不对一眼就能看出来
+    if (PEN.grip && typeof joints !== "undefined" && joints) {
+      const pose = poseOf(linkFrames(joints));
+      padShowPen({ pos: pose.slice(0, 3), rpy: pose.slice(3) }, PEN.grip.tip_tool);
+    }
+  } catch (e) {
+    penSay("读笔尖失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+// 切到竖直握笔：笔杆方向和笔尖位置分开存，笔尖不再隐式决定倾斜。
+async function penUpright() {
+  try {
+    const tip = [$("numTipX").value, $("numTipY").value, $("numTipZ").value].map(Number);
+    const j = await jpost("/pen/upright", { tip_tool: tip, save: true });
+    penRefresh(false);
+    penSay("已切到竖直握笔：笔杆倾角 " + j.grip.tilt_deg.toFixed(1) + "°，"
+      + "笔尖 (" + j.grip.tip_tool.join(", ") + ") mm", "#86efac");
+  } catch (e) {
+    penSay("切换失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+async function penGrasp() {
+  const pose = {};
+  [["102", "numP102"], ["107", "numP107"], ["103", "numP103"],
+   ["104", "numP104"], ["105", "numP105"], ["106", "numP106"]]
+    .forEach(([id, el]) => { if ($(el)) pose[id] = Number($(el).value); });
+  try {
+    const j = await jpost("/pen/grasp", { pose });
+    penSay("握姿已下发：" + Object.entries(j.pose || {}).map(
+      ([k, v]) => k + "=" + v + "°").join(" "), "#86efac");
+  } catch (e) {
+    penSay("握笔失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+async function penTune() {
+  penSay("正在逐指慢合探测接触位置…（手会动，注意安全）", "#fbbf24");
+  try {
+    const j = await jpost("/pen/tune", { step_deg: 6, overlap_deg: 4, apply: true });
+    if (j.pose) {
+      $("numP102").value = j.pose["102"]; $("numP107").value = j.pose["107"];
+      $("numP103").value = j.pose["103"]; $("numP104").value = j.pose["104"];
+      $("numP105").value = j.pose["105"]; $("numP106").value = j.pose["106"];
+    }
+    const miss = (j.missed || []).length;
+    penSay(miss
+      ? "有 " + miss + " 根手指没碰到笔：" + (j.error || "")
+      : "手势调好了：" + Object.entries(j.pose || {}).map(
+          ([k, v]) => k + "=" + v + "°").join(" "),
+      miss ? "#fbbf24" : "#86efac");
+  } catch (e) {
+    penSay("微调失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+async function penSave() {
+  // 手填的笔尖：改了就直接写盘，source 标成 manual（不是标定出来的）
+  const tip = [$("numTipX").value, $("numTipY").value, $("numTipZ").value].map(Number);
+  try {
+    const j = await jpost("/pen/calibrate", { method: "manual", touches: [], tip_tool: tip });
+    penRefresh(false);
+    penSay("已保存笔尖 (" + tip.join(", ") + ") mm", "#86efac");
+  } catch (e) {
+    penSay("保存失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+
+function penTouch() {
+  // 记一个触点：当前法兰位姿 + 当前设定的纸面高度。
+  const pose = poseOf(linkFrames(joints));
+  PEN.touches.push({ pose, z: Number((PAD.cfg && PAD.cfg.paper_z) || 0) });
+  penSay("已记 " + PEN.touches.length + " 个触点"
+    + (PEN.touches.length < 3 ? "（至少要 3 个，而且姿态要不一样）" : ""));
+}
+
+async function penSolve() {
+  if (PEN.touches.length < 3) {
+    penSay("还差 " + (3 - PEN.touches.length) + " 个触点", "#fbbf24");
+    return;
+  }
+  try {
+    const j = await jpost("/pen/calibrate", {
+      method: "plane", table_z: Number((PAD.cfg && PAD.cfg.paper_z) || 0),
+      touches: PEN.touches, save: true,
+    });
+    penRefresh(false);
+    const warn = (j.warnings || []);
+    penSay("笔尖 (" + j.tip_tool.join(", ") + ") mm，残差 " + j.max_residual_mm
+      + " mm" + (warn.length ? " · " + warn.join("；") : ""),
+      warn.length ? "#fbbf24" : "#86efac");
+  } catch (e) {
+    penSay("标定失败：" + ((e && e.message) || e), "#fca5a5");
+  }
+}
+// 写字：输入汉字 → 服务端取笔顺中心线 → 生成多段轨迹 → 画进三维。
+// 和手绘走的是**同一条**规划与下发链路，只是点的来源不同，所以后面
+// 的预览 / 下发 / 步进提示全都不用改。
+async function hanziPlan(mode) {
+  const text = ($("txtHanzi").value || "").trim();
+  if (!text) {
+    $("txtHanzi").focus();
+    if ($("w3stat")) { $("w3stat").textContent = "先输入要写的字"; $("w3stat").style.color = "#fbbf24"; }
+    return;
+  }
+  if (PAD.busy) return;
+  const play = mode === "play";
   PAD.busy = true;
+  WIZ.note3 = "规划中…";
+  if ($("w3stat")) { $("w3stat").textContent = "规划中…"; $("w3stat").style.color = "#fbbf24"; }
+  $("padMsg").textContent = "取笔顺中…";
+  $("padMsg").style.color = "";
+  try {
+    const r = await fetch("/arm/text", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        text: text,
+        em_mm: Number($("numEm").value) || 120,
+        gap_mm: Number($("numGap").value) || 18,
+        apply: false,
+        config: { mirror_x: $("cbMirrorX").checked, mirror_y: $("cbMirrorY").checked },
+      }),
+    });
+    const j = await r.json();
+    if (!j.ok) {
+      $("padMsg").textContent = "写字失败：" + (j.error || "未知");
+      $("padMsg").style.color = "#fca5a5";
+      if ($("w3stat")) { $("w3stat").textContent = "失败"; $("w3stat").style.color = "#fca5a5"; }
+      WIZ.note3 = "失败";
+      return;
+    }
+    const rep = j.report;
+    $("padMsg").textContent = "「" + text + "」" + rep.n_strokes + " 笔 / "
+      + rep.n_joints + " 点 / " + rep.length_mm + " mm 书写 + "
+      + (rep.travel_mm || 0) + " mm 空中 / " + rep.duration_s + " s";
+    $("padMsg").style.color = (rep.failed || (j.warnings || []).length) ? "#fbbf24" : "#86efac";
+    $("padStat").textContent = "「" + text + "」" + rep.n_strokes + " 笔";
+    // 手绘那边先清掉，避免两套坐标混在一起
+    PAD.strokes = []; PAD.pts = []; padRedraw();
+    PAD.kinds = j.kinds || [];
+    padShowTip(j.tip_path || [], j.z_write, j.z_travel);
+    PAD.steps = j.steps || [];
+    PAD.durationMs = Math.max(800, (rep.duration_s || 8) * 1000);
+    PAD.previewed = true;
+    WIZ.note3 = null;
+    setStep(2);
+    if (play) { startPadPlayback(); }
+    else { stopTrace(); padTraceTo(PAD.steps.length - 1); }
+    setDockRes("「" + text + "」" + rep.n_strokes + " 笔 · " + rep.n_joints + " 点 · "
+      + rep.length_mm + " mm", rep.failed ? "#fbbf24" : "#86efac");
+    setDockProg(1);
+    updatePadSendState(); syncDock();
+  } catch (e) {
+    $("padMsg").textContent = "请求失败：" + ((e && e.message) || e);
+    $("padMsg").style.color = "#fca5a5";
+    if ($("w3stat")) { $("w3stat").textContent = "失败"; $("w3stat").style.color = "#fca5a5"; }
+    WIZ.note3 = "失败";
+  } finally {
+    PAD.busy = false;
+  }
+}
+
+async function padSend(force) {
+  const strokes = padAllStrokes();
+  if (PAD.busy || !strokes.length) return;
+  const warn = force
+    ? "⚠ 强制下发（force=true）：跳过碰撞红线和视觉时效，服务端仍会拦手腕超缠、"
+      + "未使能、报警、运动中。\n\n确认工作空间里没有人、且你清楚这条路径的间距？"
+    : "真机会沿这条线走，确认工作空间里没有人、纸面已空？";
+  if (!confirm(warn)) return;
+  PAD.busy = true;
+  setStep(3);
   $("padMsg").textContent = "真机执行中…";
   const t0 = performance.now();
   try {
     const r = await fetch("/arm/trace", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ points: PAD.pts, apply: true,
+      body: JSON.stringify({ strokes: strokes, apply: true,
                              closed: $("cbPadClosed").checked,
                              home: $("cbHome").checked,
                              hand_pose: $("selHandPose").value,
                              config: { mirror_x: $("cbMirrorX").checked,
                                        mirror_y: $("cbMirrorY").checked },
+                             force: !!force,
                              speed: Math.max(1, Math.min(100, Number($("enSpeed").value) || 20)) }),
     });
     const j = await r.json();
@@ -1913,7 +3054,9 @@ async function padSend() {
     const step = (j.report && j.report.max_joint_step_deg) || 0;
     const spent = ((performance.now() - t0) / 1000).toFixed(1);
     $("padMsg").textContent = j.ok
-      ? ("已下发 " + (j.steps_done || 0) + " 段 · " + (d.blend || ("cp=" + (d.cp == null ? "?" : d.cp)))
+      ? ("已下发 " + (j.steps_done || 0) + " 段 · "
+         + (d.strokes || 1) + " 笔（书写 " + (d.write || 0) + " / 空中 " + (d.air || 0) + "）· "
+         + (d.blend || ("cp=" + (d.cp == null ? "?" : d.cp)))
          + (d.accel ? (" 加速度=" + d.accel) : "")
          + " 限流=" + (d.throttle || "?")
          + (d.blend_fallback ? (" · " + d.blend_fallback + " 点退回停车") : "")
@@ -1925,6 +3068,21 @@ async function padSend() {
       : ("未执行：" + (j.reason || j.error || "未知"));
     $("padMsg").style.color = j.ok ? "#86efac" : "#fca5a5";
     if (j.ok) { PAD.previewed = false; updatePadSendState(); }
+    // 结果行统一用「点 / 混合 / 跳变 / 耗时」四项，和录制、动作库一致
+    if (j.ok) {
+      setStep(4);
+      setDockRes((j.steps_done || 0) + " 点 · "
+        + (d.blend || ("cp=" + (d.cp == null ? "?" : d.cp)))
+        + (d.blend_fallback ? " · " + d.blend_fallback + " 点退回停车" : "")
+        + " · 跳变 " + step.toFixed(2) + "°"
+        + " · " + spent + " s"
+        + " · 接近 " + (tm.approach == null ? "?" : tm.approach) + " s", "#86efac");
+      setDockProg(1);
+    } else {
+      setStep(1);
+      setDockRes("未执行：" + (j.reason || j.error || "未知"), "#fca5a5");
+    }
+    syncDock();
     poll();
   } catch (e) {
     $("padMsg").textContent = "请求失败：" + ((e && e.message) || e);
@@ -1948,9 +3106,17 @@ async function loadArmActions() {
       b.textContent = a.label;
       b.title = a.description || "";
       b.dataset.act = a.name;
-      b.onclick = () => runArmAction(a.name);
+      b.onclick = () => {
+        document.querySelectorAll("#actRow button").forEach(x => x.classList.remove("on"));
+        b.classList.add("on");
+        ACT_NAME = a.name;
+        ACT_PREVIEW = false;
+        syncDock();
+        runArmAction(a.name);
+      };
       row.appendChild(b);
     });
+    if ($("actStat")) $("actStat").textContent = (j.actions || []).length + " 个";
   } catch (e) { /* 服务没起来：按钮区空着就行 */ }
 }
 
@@ -1970,7 +3136,8 @@ function updatePadSpeedHint() {
   $("padSpeedHint").textContent = txt;
 }
 
-function startPadPlayback() {
+// opts.resume：从当前进度接着播（换倍速走这条）；默认从第一点重新长。
+function startPadPlayback(opts) {
   const steps = PAD.steps;
   if (!steps || !steps.length) return;
   if (!PAD.speed) {
@@ -1984,8 +3151,13 @@ function startPadPlayback() {
     updatePadSpeedHint();
     return;
   }
-  padTraceTo(0);            // 从起点重新长，别接着预览时画满的那条
-  playTrace(steps, padPlayMs());
+  // 换倍速时接着往下播：把动画拽回起点，看着就是「播放突然倒了一下」。
+  if ((opts && opts.resume) && PAD.playing && PAD.progress > 0) {
+    playTrace(steps, padPlayMs(), PAD.progress);
+  } else {
+    padTraceTo(0);          // 从起点重新长，别接着预览时画满的那条
+    playTrace(steps, padPlayMs(), 0);
+  }
   updatePadSpeedHint();
 }
 
@@ -2021,15 +3193,106 @@ async function padHome() {
   }
 }
 
-// 下发按钮只有在「真机在线 + 已使能 + 已经预览过」时可用
+// 重置 / 校准：回基准位姿 + 手腕累计扭转清零 + 手型归位，然后清掉画板上的计划。
+// 和「抬升」的区别：抬升只求别贴桌面，重置还要把运行期攒下来的状态一起清掉，
+// 否则下一轮书写带着上一轮的 J4/J6 累计扭转、一开口就要绕整圈。
+// 重新连接真机：把「探接口 → 连反馈口 → 读状态」三个阶段都摊给用户看，
+// 而不是丢一句「连不上」。真机没接就明确说没接，不装作连上了。
+async function armReconnect() {
+  const btn = $("btnReconnect");
+  if (!btn || btn.disabled) return;
+  btn.disabled = true;
+  const say = (t, c) => { $("mode").textContent = t; $("mode").style.color = c || ""; };
+  say("正在读取接口…");
+  try {
+    const ip = ARM_IP || "192.168.5.1";
+    say("正在连接 " + ip + "…");
+    const j = await (await fetch("/arm/attach", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ip: ip }),
+    })).json();
+    if (!j.ok) {
+      appArmError = j.error || "连接失败";
+      say("接口未连接");
+      live = false;
+      renderSource();
+      $("mode").style.color = "#fca5a5";
+      setTimeout(() => { $("mode").style.color = ""; }, 3000);
+      return;
+    }
+    say("接口已连接，读取状态…");
+    await poll();
+    if (live) {
+      say("真机已连接", "#86efac");
+      $("mode").style.color = "#86efac";
+    } else {
+      say("反馈口无数据");
+      $("mode").style.color = "#fca5a5";
+    }
+    setTimeout(() => { $("mode").style.color = ""; }, 4000);
+  } catch (e) {
+    say("连接失败");
+    $("mode").style.color = "#fca5a5";
+  } finally {
+    btn.disabled = false;
+    renderSource();
+  }
+}
+
+async function padReset() {
+  stopTrace();
+  const real = !!(live && armEnabled);
+  const tip = real
+    ? "重置会让真机回基准位姿（关节角见参数页「归位关节角」），并清除手腕累计扭转。\n\n确认工作空间里没有人？"
+    : "重置：仿真里只摆模型 + 清状态。";
+  if (!confirm(tip)) return;
+  $("padMsg").textContent = real ? "重置中（臂 + 手）…" : "重置（仿真）…";
+  $("padMsg").style.color = "";
+  try {
+    const j = await (await fetch("/arm/reset", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ apply: real, hand: $("selHandPose").value }),
+    })).json();
+    if (!j.ok) {
+      $("padMsg").textContent = "重置失败：" + (j.reason || j.error || "未知");
+      $("padMsg").style.color = "#fca5a5";
+      setDockRes("重置失败：" + (j.reason || j.error || "未知"), "#fca5a5");
+      return;
+    }
+    if (!real) {
+      joints = (j.arm_joints || joints).slice();
+      target = joints.slice();
+      syncSliders(); updatePoseTable(poseOf(linkFrames(joints)), false);
+    }
+    padDropPlan();          // 计划作废：位置变了，旧轨迹不能再下发
+    padRedraw();
+    const arm = (j.arm_joints || []).map(v => Number(v).toFixed(0)).join("/");
+    const dev = (j.max_delta_deg == null) ? "?" : Number(j.max_delta_deg).toFixed(1);
+    $("padMsg").textContent = "已重置：臂 " + arm + " · 最大偏差 " + dev + "°"
+      + (real ? "" : "（仿真，只动模型）") + " · 画板保留";
+    $("padMsg").style.color = "#86efac";
+    setDockRes("已重置 · 基准偏差 " + dev + "° · 画板保留，重新「预览」后可下发", "#86efac");
+    setDockProg(0);
+    syncDock();
+    poll();
+  } catch (e) {
+    $("padMsg").textContent = "重置请求失败：" + ((e && e.message) || e);
+    $("padMsg").style.color = "#fca5a5";
+  }
+}
+
+// 下发按钮只有在「真机在线 + 已使能 + 已经预览过」时可用。
+// 现在三路目标共用这个按钮，所以判据要跟着 dockTarget 走。
 function updatePadSendState() {
-  const btn = $("btnPadSend");
+  const btn = $("btnDockSend");
   if (!btn) return;
+  if (dockTarget !== "trace") { syncDock(); return; }
   const ok = !!(live && armEnabled && PAD.previewed);
   btn.disabled = !ok;
   btn.title = ok ? "沿这条轨迹动真机"
-    : (!PAD.previewed ? "先点「预览轨迹」看一眼"
+    : (!PAD.previewed ? "先预览"
        : (!live ? "真机不在线" : "臂未使能"));
+  if ($("targetMeta")) $("targetMeta").textContent = targetMeta();
 }
 
 // ---------------------------------------------------------------- 视角预设
@@ -2050,21 +3313,27 @@ function setCamPreset(name) {
   document.querySelectorAll("button.cam").forEach((b) => {
     b.classList.toggle("on", b.dataset.cam === name);
   });
+  // 相机方向有个必须守住的约束：**屏幕右侧必须是 +x**，否则写出来的字是镜像的。
+  // 之前 front / side / paper 三个视角的相机都摆在纸面的 +y 一侧（也就是站在
+  // 操作者背后往回看），投影出来 +x 落在屏幕左边，整幅字左右反了——2026-12-03
+  // 用投影公式逐个视角算出来的，只有 top 是对的。
+  // 现在统一站到 -y 一侧（基座那头往前看纸面），屏幕右 = +x、屏幕上 = +y。
   if (name === "top") {
-    // 正俯视：屏幕上方 = +y（近端），屏幕右侧 = +x，和画布完全一致
+    // 正俯视：屏幕上方 = +y（远端），屏幕右侧 = +x，和纸面坐标完全一致
     camera.up.set(0, 1, 0);
     camera.position.set(t.cx, t.cy - 0.001, t.z + d * 1.15);
   } else if (name === "front") {
-    // 从臂后方看纸面（最常用的操作视角）
+    // 正面斜看纸面（最常用的操作视角）：站在基座这一侧
     camera.up.set(0, 0, 1);
-    camera.position.set(t.cx, t.cy + d * 1.25, t.z + d * 0.42);
+    camera.position.set(t.cx, t.cy - d * 1.25, t.z + d * 0.42);
   } else if (name === "side") {
+    // 侧视：从 +x 一侧看，屏幕右 = +y（转向 90°，不是镜像）
     camera.up.set(0, 0, 1);
     camera.position.set(t.cx + d * 1.25, t.cy, t.z + d * 0.42);
   } else if (name === "paper") {
     // 贴到纸面附近，看细节
     camera.up.set(0, 0, 1);
-    camera.position.set(t.cx, t.cy + d * 0.62, t.z + d * 0.55);
+    camera.position.set(t.cx, t.cy - d * 0.62, t.z + d * 0.55);
   } else {
     camera.up.set(0, 1, 0);
     camera.position.set(-1.90, 1.45, 2.05);
@@ -2083,22 +3352,42 @@ const nowMs = () => (typeof performance !== "undefined" && performance.now)
 const raf = (typeof requestAnimationFrame === "function")
   ? requestAnimationFrame : (fn) => setTimeout(() => fn(nowMs()), 16);
 
+// 每次播放领一个编号。只拿 PAD.playing 这个布尔当刹车是不够的：
+// stopTrace() 先把它置 false，playTrace() 紧接着又置回 true，于是上一轮
+// **已经排进 rAF 队列**的 frame 一看「还在播」就接着跑——两条循环同时往
+// joints / 轨迹线上写，看着就是播放到一半来回卡。编号变了就自己退场。
+let padPlayGen = 0;
+
 function stopTrace() {
   PAD.playing = false;
+  PAD.progress = 0;
+  padPlayGen++;
   if (actTimer) { clearTimeout(actTimer); actTimer = null; }
 }
 
-function playTrace(steps, totalMs) {
+// fromU = 从整条轨迹的哪个位置（0..1）开始播。换倍速时传当前进度，
+// 动画接着走而不是倒回起点；从静止开始播放时传 0。
+function playTrace(steps, totalMs, fromU) {
   stopTrace();
   if (!steps || steps.length < 2) return;
   if (padTipLine && padTipLine.material) padTipLine.material.color.setHex(0x4ade80);
+  // 播放的是**规划出来的**轨迹，不是真机当前姿态，所以先离开「跟随真机」：
+  // 否则播完的那一刻 poll() 会把 joints 拽回真机的实测角，模型当场弹回起点，
+  // 看起来就是「播到最后又跳回去了」。和 animateArmSteps() 一个做法。
+  setFollow(false);
+  const gen = padPlayGen;
   const n = steps.length;
   const dur = Math.max(500, totalMs || 4000);
+  const u0 = Math.max(0, Math.min(1, Number(fromU) || 0));
   PAD.playing = true;
-  const t0 = nowMs();
+  PAD.progress = u0;
+  const t0 = nowMs() - u0 * dur;      // 把已经走过的那一段补进时间基准
+  let shownStep = -1;          // 上一次写进 actMsg 的「第几点」
+  let poseAt = 0;              // 上一次刷姿态表的时刻
   const frame = () => {
-    if (!PAD.playing) return;
+    if (!PAD.playing || gen !== padPlayGen) return;
     const u = Math.min(1, (nowMs() - t0) / dur);
+    PAD.progress = u;
     const pos = u * (n - 1);
     const i = Math.min(n - 2, Math.floor(pos));
     const f = pos - i;
@@ -2106,15 +3395,22 @@ function playTrace(steps, totalMs) {
     joints = a.map((v, k) => v + (b[k] - v) * f);
     target = joints.slice();
     syncSliders();
-    updatePoseTable(poseOf(linkFrames(joints)), false);
+    // 姿态表是 innerHTML 重建，60 fps 每帧重写没意义还拖渲染：压到 ~12 Hz
+    const t = nowMs();
+    if (t - poseAt > 80) { poseAt = t; updatePoseTable(poseOf(linkFrames(joints)), false); }
     padTraceTo(Math.floor(pos));
-    $("actMsg").textContent = "轨迹播放 " + Math.round(pos + 1) + "/" + n;
+    const step = Math.round(pos);
+    if (step !== shownStep) {
+      shownStep = step;
+      $("actMsg").textContent = "轨迹播放 " + (step + 1) + "/" + n;
+    }
     if (u < 1) {
       raf(frame);
     } else {
       PAD.playing = false;
       padTraceTo(n - 1);
-      $("actMsg").textContent = "播放完（真机没动）";
+      updatePoseTable(poseOf(linkFrames(joints)), false);   // 末帧姿态别被节流吞掉
+      $("actMsg").textContent = "播放完（真机没动）· 视图在仿真，点顶栏可回到跟随真机";
     }
   };
   raf(frame);
@@ -2124,10 +3420,15 @@ function playTrace(steps, totalMs) {
 // intervalMs 为空时用原来的节拍（组动作）；轨迹会传一个和预计时长匹配的值。
 function animateArmSteps(steps, intervalMs) {
   if (actTimer) clearTimeout(actTimer);
+  // 这里只清了 actTimer，没清轨道路径的 rAF 循环：录制的预览一旦在手绘播放
+  // 中途启动，两个动画会同时往 joints / 轨迹线写（互相盖），表现为来回跳。
+  stopTrace();
   setFollow(false);
   let i = 0;
+  let poseAt = 0;
   const tick = () => {
     if (i >= steps.length) {
+      updatePoseTable(poseOf(linkFrames(joints)), false);
       $("actMsg").textContent = "预览完（真机没动）";
       return;
     }
@@ -2135,7 +3436,8 @@ function animateArmSteps(steps, intervalMs) {
     joints = (s.joints || joints).slice();
     target = joints.slice();
     syncSliders();
-    updatePoseTable(poseOf(linkFrames(joints)), false);
+    const t = nowMs();
+    if (t - poseAt > 80) { poseAt = t; updatePoseTable(poseOf(linkFrames(joints)), false); }
     padTraceTo(i - 1);                  // 绿色轨迹跟着指尖一起长
     $("actMsg").textContent = "预览 " + (s.label || "") + "（" + i + "/" + steps.length + "）";
     // 轨迹可能有几百个点，按 260 ms/段播要几分钟；按动画帧节奏走才像"写字"。
@@ -2149,10 +3451,12 @@ function animateArmSteps(steps, intervalMs) {
 async function runArmAction(name) {
   if (armActBusy) return;
   const real = live && armEnabled;
-  if (real && !confirm("真机会从当前姿态开始做这个组动作，确认工作空间里没有人？")) return;
+  if (real && !confirm("真机会从当前姿态开始做这个动作，确认工作空间里没有人？")) return;
   armActBusy = true;
+  ACT_NAME = name;
   if (actTimer) { clearTimeout(actTimer); actTimer = null; }
-  $("actMsg").textContent = real ? "真机执行中…（约几秒）" : "生成预览…";
+  setStep(real ? 3 : 2);
+  $("actMsg").textContent = real ? "真机执行中…" : "生成预览…";
   $("actMsg").style.color = "";
   try {
     const r = await fetch("/arm/action", {
@@ -2168,30 +3472,391 @@ async function runArmAction(name) {
       if (j.steps_done && j.steps) msg += "（已做 " + j.steps_done.length + "/" + j.steps.length + " 段）";
       $("actMsg").textContent = msg;
       $("actMsg").style.color = "#fca5a5";
+      setDockRes(msg, "#fca5a5");
+      setStep(1);
       poll();
       return;
     }
     if (j.moved) {
       const mm = (j.min_clearance_mm != null) ? "，最小间距 " + j.min_clearance_mm + " mm" : "";
-      $("actMsg").textContent = (j.complete ? "已执行完" : "已执行")
+      const msg = (j.complete ? "已执行完" : "已执行")
         + " " + (j.steps_done || []).length + "/" + j.steps.length + " 段"
         + "，预计 " + j.estimate_s + " s" + mm;
+      $("actMsg").textContent = msg;
       $("actMsg").style.color = j.complete ? "#86efac" : "#fca5a5";
+      setDockRes(msg, j.complete ? "#86efac" : "#fca5a5");
+      setStep(j.complete ? 4 : 3);
+      setDockProg(1);
       poll();
       return;
     }
+    ACT_PREVIEW = true;
     if (!live) {
       animateArmSteps(j.steps);
+      setDockRes((j.steps || []).length + " 段 · 预计 " + j.estimate_s + " s", "#86efac");
+      setDockProg(1);
     } else {
-      $("actMsg").textContent = "真机在线但未使能：先「使能」才会动（计划已生成）";
+      const msg = "真机在线但未使能：先使能才会动（计划已生成）";
+      $("actMsg").textContent = msg;
       $("actMsg").style.color = "#fca5a5";
+      setDockRes(msg, "#fca5a5");
     }
+    syncDock();
   } catch (e) {
     $("actMsg").textContent = "请求失败：" + ((e && e.message) || e);
     $("actMsg").style.color = "#fca5a5";
+    setDockRes("请求失败", "#fca5a5");
   } finally {
     armActBusy = false;
   }
+}
+
+// ---------------------------------------------------------------- 工作域与卡片
+const PAGES = {
+  pg1: ["轨迹", "画 → 规划 → 执行"],
+  pg2: ["姿态", "关节 / 存档 / 位姿"],
+  pg3: ["录制", "记一段 → 存 → 回放"],
+  pg4: ["动作库", "程序动作"],
+  pg5: ["安全", "间距 / 走线"],
+  pg6: ["视觉", "标定 / 叠加"],
+  pg7: ["参数", "全部可调项"],
+};
+
+function showPage(id) {
+  for (const k of Object.keys(PAGES)) {
+    const el = $(k);
+    if (el) el.style.display = (k === id) ? "block" : "none";
+  }
+  document.querySelectorAll(".ritem").forEach(b => {
+    b.classList.toggle("on", b.dataset.pg === id);
+  });
+  const meta = PAGES[id];
+  if (meta) { $("ptitle").textContent = meta[0]; $("psub").textContent = meta[1]; }
+  try { history.replaceState(null, "", "/arm3d?panel=" + id); } catch (e) {}
+}
+
+function initCards() {
+  document.querySelectorAll(".card>h2").forEach(h => {
+    h.onclick = () => h.parentElement.classList.toggle("open");
+  });
+  $("btnCollapse").onclick = () => {
+    const cards = [...document.querySelectorAll(".pbody .card")];
+    const anyOpen = cards.some(c => c.classList.contains("open"));
+    cards.forEach(c => c.classList.toggle("open", !anyOpen));
+    $("btnCollapse").textContent = anyOpen ? "展开" : "折叠";
+  };
+  document.querySelectorAll(".ritem").forEach(b => {
+    b.onclick = () => showPage(b.dataset.pg);
+  });
+}
+
+// ---------------------------------------------------------------- 参数表
+let PARAMS = [];
+let PARAM_VALUES = {};
+
+function fmtVal(v) {
+  if (Array.isArray(v)) return v.join(" / ");
+  if (typeof v === "number") return Number.isInteger(v) ? String(v) : v.toFixed(2);
+  return String(v);
+}
+
+function paramInput(spec, value) {
+  const k = spec.key;
+  let el;
+  if (spec.kind === "num") {
+    el = document.createElement("input");
+    el.type = "number"; el.className = "pv";
+    el.min = spec.min; el.max = spec.max; el.step = spec.step || 1;
+    el.value = value;
+    el.onchange = () => pushParams({ [k]: Number(el.value) });
+  } else if (spec.kind === "bool") {
+    el = document.createElement("input");
+    el.type = "checkbox"; el.checked = !!value;
+    el.onchange = () => pushParams({ [k]: el.checked });
+  } else if (spec.kind === "choice") {
+    el = document.createElement("select");
+    el.className = "pv";
+    (spec.choices || []).forEach(c => {
+      const o = document.createElement("option");
+      o.value = c; o.textContent = c;
+      el.appendChild(o);
+    });
+    el.value = value;
+    el.onchange = () => pushParams({ [k]: el.value });
+  } else if (spec.kind === "pair" || spec.kind === "joints") {
+    el = document.createElement("div");
+    el.style.display = "flex"; el.style.gap = "4px";
+    const count = spec.kind === "pair" ? 2 : (spec.count || 6);
+    const inputs = [];
+    for (let i = 0; i < count; i++) {
+      const inp = document.createElement("input");
+      inp.type = "number"; inp.className = "pv pair";
+      inp.value = (Array.isArray(value) ? value[i] : 0);
+      if (spec.min != null) inp.min = spec.min;
+      if (spec.max != null) inp.max = spec.max;
+      if (spec.step != null) inp.step = spec.step;
+      inp.onchange = () => pushParams({ [k]: inputs.map(x => Number(x.value)) });
+      inputs.push(inp);
+      el.appendChild(inp);
+    }
+  } else {
+    el = document.createElement("span");
+    el.className = "val";
+    el.textContent = fmtVal(value);
+  }
+  return el;
+}
+
+function renderParamTable(host, specs) {
+  host.innerHTML = "";
+  const head = document.createElement("tr");
+  head.innerHTML = '<th>参数</th><th>值</th><th style="text-align:right">单位</th>';
+  host.appendChild(head);
+  let group = null;
+  specs.forEach(spec => {
+    if (spec.group && spec.group !== group) {
+      group = spec.group;
+      const row = document.createElement("tr");
+      row.className = "grp";
+      row.innerHTML = '<td colspan="3">' + group + "</td>";
+      host.appendChild(row);
+    }
+    const tr = document.createElement("tr");
+    const tdK = document.createElement("td");
+    tdK.className = "k";
+    tdK.innerHTML = spec.label + '<em>' + spec.key + "</em>";
+    const tdV = document.createElement("td");
+    tdV.className = "v";
+    tdV.appendChild(paramInput(spec, PARAM_VALUES[spec.key]));
+    const tdA = document.createElement("td");
+    tdA.className = "a";
+    tdA.innerHTML = '<span class="muted" style="font-size:10.5px">' + (spec.unit || "") + "</span>";
+    tr.appendChild(tdK); tr.appendChild(tdV); tr.appendChild(tdA);
+    host.appendChild(tr);
+  });
+}
+
+async function pushParams(updates) {
+  try {
+    const j = await (await fetch("/arm/trace/config", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(updates),
+    })).json();
+    if (!j.ok) { setDockRes("参数未保存：" + (j.error || ""), "#fca5a5"); return; }
+    applyConfig(j);
+    $("paramStat").textContent = "已保存";
+    $("paramStat").style.color = "#86efac";
+    setTimeout(() => { $("paramStat").textContent = "已同步"; $("paramStat").style.color = ""; }, 1600);
+  } catch (e) {
+    setDockRes("参数请求失败", "#fca5a5");
+  }
+}
+
+function applyConfig(j) {
+  PARAMS = j.params || PARAMS;
+  PARAM_VALUES = j;
+  const easy = PARAMS.filter(s => s.group === "采样与平滑" || s.group === "纸面");
+  if ($("tblTrace")) renderParamTable($("tblTrace"), easy);
+  if ($("tblAll")) renderParamTable($("tblAll"), PARAMS);
+  if ($("paramPath")) $("paramPath").textContent = j.config_path || "";
+  PAD.cfg = j;
+  // 纸面区域由 buildPaperRegion 统一写：教过工作区就画那个四边形，
+  // 没教过才退回手填的矩形。这里别再抢着写，否则后写的会被覆盖成旧矩形。
+  buildPaperRegion();
+}
+
+// ---------------------------------------------------------------- 执行目标 / 动作台
+let dockTarget = "trace";
+let dockBusy = false;
+
+function setStep(n) {
+  document.querySelectorAll(".step").forEach(el => {
+    const s = Number(el.dataset.s);
+    el.classList.toggle("done", s < n);
+    el.classList.toggle("now", s === n);
+  });
+}
+
+function setDockRes(text, color) {
+  const el = $("dockRes");
+  if (!el) return;
+  el.textContent = text;
+  el.style.color = color || "";
+}
+
+function setDockProg(frac) {
+  const el = $("dockProg");
+  if (el) el.style.width = Math.max(0, Math.min(1, frac)) * 100 + "%";
+}
+
+/** 旧代码里对 sendMsg 的写入，落点统一到动作台结果行。 */
+function setDockResTarget() {
+  return $("dockRes") || { textContent: "", style: {} };
+}
+
+function targetMeta() {
+  if (dockTarget === "trace") {
+    const n = padStrokeCount();
+    if (!n) return "画板为空";
+    return PAD.steps ? (n + " 笔 · " + PAD.steps.length + " 点") : ("已画 " + n + " 笔");
+  }
+  if (dockTarget === "record") {
+    if (REC.name) return "「" + REC.name + "」";
+    return (REC.steps ? REC.steps.length : 0) + " 段草稿";
+  }
+  if (dockTarget === "action") return ACT_NAME || "未选";
+  return "J " + target.map(v => Number(v).toFixed(0)).join(" / ");
+}
+
+function previewed(t) {
+  if (t === "trace") return PAD.previewed;
+  if (t === "record") return REC.previewed;
+  if (t === "action") return !!ACT_PREVIEW;
+  return !!checkedPath;
+}
+
+function syncDock() {
+  $("selTarget").value = dockTarget;
+  $("targetMeta").textContent = targetMeta();
+  const real = !!(live && armEnabled);
+  const can = previewed(dockTarget);
+  if ($("btnDockSend")) {
+    $("btnDockSend").disabled = dockBusy || !real || !can;
+    $("btnDockSend").title = !real ? "真机不在线或未使能" : (!can ? "先预览" : "");
+  }
+  if ($("btnDockForce")) {
+    // 强制下发（force=true）跳过碰撞红线与视觉时效，但**仍要有东西可发**：
+    // 轨迹必须已经预览过（否则没有关节流），姿态必须已经摆过滑块。
+    const needPlan = (dockTarget === "trace") && !can;
+    $("btnDockForce").disabled = dockBusy || !real || needPlan;
+    $("btnDockForce").title = !real ? "真机不在线或未使能"
+      : (needPlan ? "先预览" : "force=true：跳过碰撞红线和视觉时效，服务端仍拦未使能/报警/运动中");
+  }
+  if ($("btnDockCheck")) {
+    // 校验是「滑块当前姿态 → 目标姿态」这条路，跟随真机时没有手动的目标，才需要禁
+    $("btnDockCheck").disabled = dockBusy || following
+      || dockTarget === "trace" || dockTarget === "record";
+  }
+  if ($("btnDockPlay")) $("btnDockPlay").disabled = dockBusy;
+  if ($("btnDockHome")) $("btnDockHome").disabled = dockBusy;
+  if ($("btnDockReset")) $("btnDockReset").disabled = dockBusy;
+}
+
+// ---------------------------------------------------------------- 录制
+const REC = { steps: [], name: "", previewed: false, busy: false };
+
+function renderRecSteps() {
+  const box = $("recSteps");
+  if (!box) return;
+  if (!REC.steps.length) {
+    box.className = "muted";
+    box.textContent = "还没有段落";
+    $("recMeta").textContent = "0 段";
+    return;
+  }
+  box.className = "";
+  let html = '<table class="st"><tr><th></th><th>J1..J6</th><th style="text-align:right">停顿</th></tr>';
+  REC.steps.forEach((s, i) => {
+    html += '<tr><td class="i">' + (i + 1) + "</td><td>"
+      + s.joints.map(v => Number(v).toFixed(1)).join(" ") + "</td>"
+      + '<td class="h">' + (s.hold_ms || 0) + "ms</td></tr>";
+  });
+  html += "</table>";
+  box.innerHTML = html;
+  const total = REC.steps.reduce((a, s) => a + (s.hold_ms || 0), 0);
+  $("recMeta").textContent = REC.steps.length + " 段 · 停顿 " + total + " ms";
+}
+
+async function recCall(path, body) {
+  if (REC.busy) return null;
+  REC.busy = true;
+  try {
+    const j = await (await fetch(path, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body || {}),
+    })).json();
+    if (j.draft) { REC.steps = j.draft.steps || REC.steps; renderRecSteps(); }
+    else if (j.steps && Array.isArray(j.steps)) { REC.steps = j.steps; renderRecSteps(); }
+    return j;
+  } catch (e) {
+    $("recMsg").textContent = "失败：" + ((e && e.message) || e);
+    $("recMsg").style.color = "#fca5a5";
+    return null;
+  } finally {
+    REC.busy = false;
+    syncDock();
+  }
+}
+
+async function recLoadStore() {
+  try {
+    const j = await (await fetch("/arm/record")).json();
+    REC.steps = (j.draft && j.draft.steps) || [];
+    renderRecSteps();
+    renderRecStore(j.actions || []);
+    $("recStoreStat").textContent = (j.count || 0) + " 条";
+    $("tagRec").textContent = String((j.count || 0) + REC.steps.length);
+  } catch (e) { /* 服务没起来 */ }
+}
+
+function renderRecStore(list) {
+  const box = $("recList");
+  if (!box) return;
+  box.innerHTML = "";
+  if (!list.length) {
+    box.innerHTML = '<span class="empty">还没有存过</span>';
+    return;
+  }
+  list.forEach(a => {
+    const chip = document.createElement("span");
+    chip.className = "chip";
+    const open = document.createElement("button");
+    open.textContent = a.name;
+    open.title = a.steps.length + " 段";
+    open.className = (REC.name === a.name) ? "on" : "";
+    open.onclick = () => { REC.name = a.name; REC.previewed = false;
+      $("recSel").textContent = "「" + a.name + "」" + a.steps.length + " 段";
+      renderRecStore(list); setDockRes("已选「" + a.name + "」", ""); syncDock(); };
+    const del = document.createElement("button");
+    del.className = "del"; del.textContent = "×"; del.title = "删除";
+    del.onclick = async () => {
+      if (!confirm("删除「" + a.name + "」？文件里也会删掉。")) return;
+      await fetch("/arm/record/delete", { method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: a.name }) }).then(r => r.json()).catch(() => null);
+      if (REC.name === a.name) { REC.name = ""; $("recSel").textContent = "—"; }
+      recLoadStore();
+    };
+    chip.appendChild(open); chip.appendChild(del);
+    box.appendChild(chip);
+  });
+}
+
+
+
+// ---------------------------------------------------------------- 演示
+// ?demo=wang 会自动画好一组多笔轨迹并播放，用来「让模型动起来」。
+// 笔顺按「王」：上横 → 中横 → 一竖 → 下横，四笔，笔与笔之间有完整的抬笔。
+const PAD_DEMOS = {
+  wang: [
+    [[0.20, 0.25], [0.80, 0.25]],
+    [[0.26, 0.50], [0.74, 0.50]],
+    [[0.50, 0.24], [0.50, 0.78]],
+    [[0.20, 0.78], [0.80, 0.78]],
+  ],
+  two: [
+    [[0.20, 0.35], [0.78, 0.35]],
+    [[0.30, 0.70], [0.70, 0.70]],
+  ],
+};
+
+async function padDemo(name) {
+  const strokes = PAD_DEMOS[name] || PAD_DEMOS.wang;
+  PAD.strokes = strokes.map((s) => s.map((p) => p.slice()));
+  PAD.pts = [];
+  padRedraw();
+  await padPlan("preview");                 // 先规划 + 把轨迹画出来（臂不动）
+  if (PAD.steps && PAD.steps.length) startPadPlayback();   // 再按当前倍速走一遍
 }
 
 // ---------------------------------------------------------------- 启动
@@ -2212,7 +3877,9 @@ async function main() {
   await buildRobot();
   buildProxyLines();
   buildJoints();
+  initCards();
   padInit();
+  await loadConfig();
 
   target = POSES.ready.slice();
   joints = POSES.ready.slice();
@@ -2221,17 +3888,8 @@ async function main() {
   resize();
 
   const q = new URLSearchParams(location.search);
-  if (q.get("panel") === "trace") {
-    // 显式入口：/arm3d?panel=trace 直接把二维轨迹卡片推到眼前
-    const card = $("cardTrace");
-    if (card) {
-      setTimeout(() => {
-        card.scrollIntoView({ behavior: "smooth", block: "start" });
-        card.classList.add("flash");
-        setTimeout(() => card.classList.remove("flash"), 1700);
-      }, 260);
-    }
-  }
+  const panel = q.get("panel");
+  if (panel && PAGES[panel]) showPage(panel);
   if (q.has("joints")) {
     const arr = q.get("joints").split(",").map(Number);
     if (arr.length === 6 && arr.every(Number.isFinite)) {
@@ -2239,33 +3897,23 @@ async function main() {
     }
   }
 
-  $("btnFollow").onclick = () => setFollow(true);
-  $("btnSim").onclick = () => setFollow(false);
   $("btnEnable").onclick = () => setArmEnabled(true);
   $("btnDisable").onclick = () => setArmEnabled(false);
   $("btnDrag").onclick = () => setArmDrag(!armDragging);
   updateEnableUI();
-  $("btnAttach").onclick = async () => {
-    const btn = $("btnAttach");
-    btn.disabled = true; btn.textContent = "连接中…";
-    try {
-      const j = await (await fetch("/arm/attach", { method: "POST",
-        headers: { "Content-Type": "application/json" }, body: "{}" })).json();
-      $("srcText").textContent = j.ok ? "真机 30004（已重连）" : "连不上：" + (j.error || "");
-    } finally {
-      btn.disabled = false; btn.textContent = "重连真机";
-      poll();
-    }
-  };
+
+  // ?demo=wang：自动画一组多笔轨迹并播放，用来「让模型动起来」
+  if (q.has("demo")) {
+    setTimeout(() => { padDemo(q.get("demo") || "wang"); }, 600);
+  }
   document.querySelectorAll("[data-pose]").forEach(b => b.onclick = () => {
     setFollow(false);
     target = POSES[b.dataset.pose].slice();
     syncSliders();
     checkedPath = null;
-    $("btnSend").disabled = true;
-    $("sendMsg").textContent = "姿态变了，先重新校验";
+    setDockRes("姿态已改，先校验", "");
+    syncDock();
   });
-  $("btnCheck").onclick = checkPath;
   $("btnSavePose").onclick = savePose;
   $("btnReloadPoses").onclick = () => loadSavedPoses(true);
   $("poseName").addEventListener("keydown", (e) => {
@@ -2276,14 +3924,11 @@ async function main() {
       const j = await (await fetch("/arm/cable/mark", { method: "POST",
         headers: { "Content-Type": "application/json" }, body: "{}" })).json();
       if (j.ok) updateCable(j);
-      $("sendMsg").textContent = "已把当前姿态标记为「没缠」的基准（累计清零）";
-      $("sendMsg").style.color = "#86efac";
+      setDockRes("已把当前姿态标记为未缠", "#86efac");
     } catch (e) {
-      $("sendMsg").textContent = "标记失败";
+      setDockRes("标记失败", "#fca5a5");
     }
   };
-  $("btnSend").onclick = () => sendToRobot(false);
-  $("btnForce").onclick = () => sendToRobot(true);
   $("cbProxies").onchange = (e) => {
     if (proxyLines) proxyLines.visible = e.target.checked;
     if (e.target.checked && safety) updateProxyLines(safety.caps);
@@ -2304,15 +3949,174 @@ async function main() {
     }
   };
 
+  // ---- 执行目标 / 动作台 ----
+  $("selTarget").onchange = (e) => { dockTarget = e.target.value; syncDock(); };
+  $("btnDockCheck").onclick = () => checkPath();
+  $("btnDockPlay").onclick = () => dockPlay();
+  $("btnDockHome").onclick = () => padHome();
+  $("btnDockReset").onclick = () => padReset();
+  $("btnReconnect").onclick = () => armReconnect();
+  $("btnDockSend").onclick = () => dockRun(false);
+  $("btnDockForce").onclick = () => dockRun(true);
+
+  // ---- 参数页 ----
+  $("btnParamReload").onclick = () => loadConfig(true);
+
+  // ---- 录制页 ----
+  $("btnRecStart").onclick = async () => {
+    const j = await recCall("/arm/record/start",
+      { speed: Math.max(1, Math.min(100, Number($("enSpeed").value) || 20)) });
+    if (j) { $("recStat").textContent = "录制中"; $("recStat").style.color = "#86efac"; }
+  };
+  $("btnRecCap").onclick = async () => {
+    const j = await recCall("/arm/record/capture", {
+      hold_ms: Math.max(0, Math.min(6000, Number($("recHold").value) || 0)),
+      label: $("recLabel").value || "",
+    });
+    if (!j) return;
+    if (j.skipped) {
+      $("recMsg").textContent = "没记：" + (j.reason || "");
+      $("recMsg").style.color = "#fbbf24";
+    } else {
+      $("recMsg").textContent = "已记第 " + (j.count || 0) + " 段（" + (j.source === "robot" ? "真机" : "仿真") + "）";
+      $("recMsg").style.color = "#86efac";
+      $("recStat").textContent = "录制中";
+    }
+    REC.previewed = false;
+    $("tagRec").textContent = String(REC.steps.length);
+    $("recLabel").value = "";
+  };
+  $("btnRecUndo").onclick = () => recCall("/arm/record/undo", {});
+  $("btnRecClear").onclick = async () => {
+    if (!confirm("清空当前草稿？已保存的动作不受影响。")) return;
+    await recCall("/arm/record/clear", {});
+    $("recStat").textContent = "未开始";
+    $("recStat").style.color = "";
+    $("recMsg").textContent = "—";
+    REC.previewed = false;
+    syncDock();
+  };
+  $("btnRecSave").onclick = async () => {
+    if (!REC.steps.length) { $("recMsg").textContent = "先记几段"; return; }
+    const j = await recCall("/arm/record/save",
+      { name: $("recName").value || "", speed: Number($("enSpeed").value) || 20 });
+    if (!j) return;
+    if (!j.ok) {
+      $("recMsg").textContent = "保存失败：" + (j.error || "");
+      $("recMsg").style.color = "#fca5a5";
+      return;
+    }
+    $("recMsg").textContent = (j.replaced ? "已更新「" : "已保存「")
+      + j.action.name + "」" + j.action.steps.length + " 段";
+    $("recMsg").style.color = "#86efac";
+    $("recName").value = "";
+    REC.steps = [];
+    renderRecSteps();
+    recLoadStore();
+    syncDock();
+  };
+
   requestAnimationFrame(tick);
   poll();
   setInterval(poll, 150);
   loadArmActions();
   loadSavedPoses(false);
+  recLoadStore();
   pollScene();
   setInterval(pollScene, 400);
   setInterval(pollCamFrame, 450);
 }
+
+async function loadConfig(announce) {
+  try {
+    const j = await (await fetch("/arm/trace/config")).json();
+    if (!j.ok) return;
+    applyConfig(j);
+    if (announce) {
+      $("paramStat").textContent = "已重读";
+      $("paramStat").style.color = "#86efac";
+      setTimeout(() => { $("paramStat").textContent = "已同步"; $("paramStat").style.color = ""; }, 1600);
+    }
+  } catch (e) { /* 服务没起来 */ }
+}
+
+// ---------------------------------------------------------------- 动作台：三路汇一
+let ACT_NAME = "";
+let ACT_PREVIEW = false;
+
+async function dockPlay() {
+  if (dockBusy) return;
+  if (dockTarget === "trace") {
+    if (!PAD.steps) { await padPlan("preview"); }
+    if (PAD.steps && PAD.steps.length) startPadPlayback();
+    return;
+  }
+  if (dockTarget === "record") {
+    if (!REC.name) { setDockRes("先在「录制」里选一条", "#fbbf24"); return; }
+    await dockPreview(true);
+    return;
+  }
+  if (dockTarget === "action") {
+    if (!ACT_NAME) { setDockRes("先在「动作库」里选一个动作", "#fbbf24"); return; }
+    await runArmAction(ACT_NAME);
+    return;
+  }
+  setDockRes("当前姿态没有可播放的动画", "");
+}
+
+async function dockPreview(animate) {
+  if (dockTarget === "record") {
+    const j = await recCall("/arm/record/plan", {});
+    if (!j) return;
+    if (!j.ok) {
+      setDockRes("规划失败：" + (j.issues || []).filter(i => i.level === "error")
+        .map(i => i.message).join("；"), "#fca5a5");
+      setStep(1);
+      return;
+    }
+    REC.previewed = true;
+    setStep(2);
+    const steps = j.steps.map(s => ({ joints: s.joints, label: s.label, hold_ms: s.hold_ms }));
+    if (animate && !live) animateArmSteps(steps, 200);
+    setDockRes("已规划 " + steps.length + " 段 · 合计 " + j.est_deg + "°", "#86efac");
+    setDockProg(1);
+    syncDock();
+    return;
+  }
+  if (dockTarget === "action") {
+    await runArmAction(ACT_NAME);
+  }
+}
+
+async function dockRun(force) {
+  if (dockBusy) return;
+  if (dockTarget === "trace") { dockBusy = true; try { await padSend(force); } finally { dockBusy = false; syncDock(); } return; }
+  if (dockTarget === "record") {
+    if (!REC.name) { setDockRes("先选一条录制的动作", "#fbbf24"); return; }
+    if (!confirm("真机会按录制好的动作走一遍，确认工作空间里没有人？")) return;
+    dockBusy = true; setStep(3);
+    try {
+      const j = await (await fetch("/arm/record/play", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: REC.name, apply: true, force: !!force,
+          speed: Number($("enSpeed").value) || 20 }),
+      })).json();
+      if (j.ok) {
+        setStep(4);
+        setDockRes("已回放 " + (j.steps_done || []).length + "/" + j.steps.length + " 段"
+          + (j.min_clearance_mm != null ? " · 最小 " + j.min_clearance_mm + " mm" : ""), "#86efac");
+        setDockProg(1);
+      } else {
+        setDockRes("未执行：" + (j.error || j.reason || ""), "#fca5a5");
+      }
+      poll();
+    } finally { dockBusy = false; syncDock(); }
+    return;
+  }
+  if (dockTarget === "action") { await runArmAction(ACT_NAME); return; }
+  await sendToRobot(force);
+}
+
 
 main().catch(err => {
   $("readout").textContent = "启动失败：" + (err && err.message || err);

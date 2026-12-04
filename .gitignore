@@ -26,6 +26,12 @@ __pycache__/
 venv/
 build/
 
+# ===== 插件生成副本（scripts/sync_plugin.py 生成，不许手改、不进库）=====
+handlink-plugin/python/handlink/
+
+# ===== 运行时生成的字库缓存（handlink/hanzi.py 生成）=====
+.handlink/
+
 # ===== 插件依赖（按需 pip 安装）=====
 handlink-plugin/python/site-packages/
 node_modules/
@@ -41,3 +47,8 @@ desktop.ini
 *.bak
 *.bak-*
 *~
+
+# ===== 一次性脚本 / 中间片段（改界面时拼 HTML 用的，不进库）=====
+scripts/_*.py
+docs/_*.py
+docs/_*.html

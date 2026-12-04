@@ -196,8 +196,10 @@ class TestHttp(unittest.TestCase):
     def test_page_has_save_button(self):
         code, html = self.call_html("/arm3d")
         self.assertEqual(code, 200)
+        # 控件可以搬家、可以改名，但「保存姿态」和「强制下发」不能从页面上消失。
+        # 界面重构后强制下发的 id 从 btnForce 变成了 btnDockForce（动作台统一入口）。
         for text in ('id="btnSavePose"', "保存当前姿态", "/arm/poses",
-                     'id="btnForce"', "强制下发"):
+                     'id="btnDockForce"', "强制下发"):
             self.assertIn(text, html)
 
     def call_html(self, path):

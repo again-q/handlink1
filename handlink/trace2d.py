@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import kin
@@ -122,6 +123,20 @@ class TraceConfig:
     #: 「安全地走到起点」的抬升高度（毫米）：先竖直抬到「纸面 + 这个高度」，平移到起点
     #: 正上方，再竖直落下去。不绕固定归位位姿，省一次大动作，竖直段也不会横扫桌面。
     approach_lift_mm: float = 80.0
+
+    # ---- 多段（抬笔）---------------------------------------------------
+    #: 抬笔高度（毫米，相对纸面）。一笔写完先竖直抬到「纸面 + 这个高度」，再在
+    #: 空中横移到下一笔起点上方，然后竖直落下去。**和 approach_lift_mm 是两回事**：
+    #: 后者是「从远处走到第一笔起点」的一次性接近抬升（80 mm），这个是笔画之间的
+    #: 抬笔间隙（默认 25 mm），只求把笔尖提离纸面、不蹭到刚写好的笔画。
+    #:
+    #: 太小的后果：笔尖（不是法兰）离纸只有这么多，纸面有起伏就会拖笔；
+    #: 太大的后果：每笔之间多走一次完整升降，总时长按「笔数 × 2 × lift」涨。
+    pen_lift_mm: float = 25.0
+    #: 空中横移的重采样步长（毫米）。空中不写字，点密了纯属多几条指令、多几次
+    #: 减速；30 mm 时相邻关节跳变约 5°，离 12° 的红线还远。
+    travel_step_mm: float = 30.0
+
     #: 腕部预归中：下发前若 |J6| 超过 ``wrist_limit_deg``，先把它绕回 ±180° 内的等价角度。
     #: 不带这一步，J6 会一轮一轮累积到限位（2026-11-25 实测 -357.9° 报警）。
     #:
@@ -136,6 +151,29 @@ class TraceConfig:
     #: 指尖偏移也就对不上了。所以只在这里定一次，执行中不再动它。
     hand_home_enabled: bool = True
     hand_home_pose: str = "fist"
+
+    #: 用握笔标定出来的笔尖代替手填的 tip_offset（见 handlink/pengrip.py）。
+    #:
+    #: 打开之后 tip_offset 这一项就**不再生效**——笔尖是量出来的，不是填的。
+    #: 这个开关的意义是：paper_z 从此指的是**笔尖**的高度，而不是指尖的高度，
+    #: 于是「抬笔 25 mm」也就是笔尖离纸 25 mm，而不是指尖离纸 25 mm（笔比指尖
+    #: 长出一截，按指尖算会直接戳进纸里）。
+    pen_calibrated: bool = False
+
+    #: 用**拖动示教学到的四边形**代替 region_x / region_y / canvas_top_is_far /
+    #: mirror_x / mirror_y 这一组手填参数（见 handlink/teach.py）。
+    #:
+    #: 为什么这组要一起换掉：四个角教出来的是一个可能**斜着摆**的四边形，
+    #: 用手填的矩形 + 两个镜像开关去逼近它，最多只能做到轴对齐的包围盒——
+    #: 纸斜 45 度时包围盒大出 70%，臂会写到纸外面。四边形本身才是真形状。
+    workarea_quad: bool = True
+
+    #: paper_z 是**法兰**高度而不是笔尖高度。
+    #:
+    #: 拖动示教时操作员是拿笔尖去点纸的，读回来的是法兰位姿；四个角的法兰 z
+    #: 就是「法兰要多高笔尖才碰到纸」。配合 workarea_quad 用，整条链路都不必
+    #: 知道笔尖偏移是多少（固定姿态下它是个常数）。
+    z_is_flange: bool = False
 
     # ---- 反解 ----------------------------------------------------------
     #: 首次反解的种子关节角（腕部大致朝下的构型）。
@@ -155,6 +193,10 @@ class TraceConfig:
                      "joints": [round(v, 3) for v in self.home_joints]},
             "hand": {"enabled": bool(self.hand_home_enabled),
                      "pose": self.hand_home_pose},
+            "pen_calibrated": bool(self.pen_calibrated),
+            "workarea_quad": bool(self.workarea_quad),
+            "z_is_flange": bool(self.z_is_flange),
+            "tip_effective": [round(v, 2) for v in effective_tip(self)],
             "max_step_mm": self.max_step_mm,
             "corner_deg": float(self.corner_deg),
             "tip_speed_mm_s": self.tip_speed_mm_s,
@@ -163,6 +205,8 @@ class TraceConfig:
             "smooth_cp": int(self.smooth_cp),
             "blend_r_mm": float(self.blend_r_mm),
             "approach_lift_mm": float(self.approach_lift_mm),
+            "pen_lift_mm": float(self.pen_lift_mm),
+            "travel_step_mm": float(self.travel_step_mm),
             "wrist": {"unwind": bool(self.wrist_unwind),
                       "limit_deg": float(self.wrist_limit_deg)},
             "accel_pct": int(self.accel_pct),
@@ -176,13 +220,178 @@ DEFAULT = TraceConfig()
 #: 环境变量，指向一份 JSON 覆盖默认配置（接真机时不用改代码）
 ENV_CONFIG = "HANDLINK_TRACE_CONFIG"
 
+#: 网页参数表的元数据：**一张表就是一套参数**，顺序即显示顺序。
+#:
+#: ``kind`` 决定控件：``num`` 数字框、``bool`` 开关、``choice`` 下拉、``read`` 只读。
+#: ``group`` 是表里的小标题。``unit`` 只用于显示。
+PARAM_SPECS: Tuple[Dict[str, Any], ...] = (
+    # ---- 采样与平滑（最容易调、也最容易调坏的一组）----------------------
+    {"key": "max_step_mm", "label": "步长", "unit": "mm", "group": "采样与平滑",
+     "kind": "num", "min": 2.0, "max": 50.0, "step": 0.5,
+     "note": "重采样间距。段太短控制器来不及加减速，现场就是又慢又卡。"},
+    {"key": "corner_deg", "label": "拐角吸附", "unit": "°", "group": "采样与平滑",
+     "kind": "num", "min": 0.0, "max": 150.0, "step": 5.0,
+     "note": "方向突变超过它就吸附回原拐点，保住直角。0 = 不吸附。"},
+    {"key": "blend_r_mm", "label": "圆角 r", "unit": "mm", "group": "采样与平滑",
+     "kind": "num", "min": 0.0, "max": 30.0, "step": 0.5,
+     "note": "MovL 的 r（绝对毫米，只认整数）。0 = 改用 cp。受 r ≤ 0.45×段长 约束。"},
+    {"key": "smooth_cp", "label": "过渡 cp", "group": "采样与平滑",
+     "kind": "num", "min": 0, "max": 100, "step": 5,
+     "note": "MovL 的 cp（百分比）。本固件基本不混合，r>0 时被 r 顶替。"},
+    {"key": "accel_pct", "label": "加速度", "group": "采样与平滑",
+     "kind": "num", "min": 0, "max": 100, "step": 5,
+     "note": "每条 MovL 的 a（1~100）。0 = 不下发，用控制器默认值。"},
+    {"key": "batch_size", "label": "队列窗口", "group": "采样与平滑",
+     "kind": "num", "min": 5, "max": 200, "step": 5,
+     "note": "控制器里最多积压多少条 MovL。边执行边下发的节流上限。"},
+    {"key": "max_joint_step_deg", "label": "关节跳变上限", "unit": "°", "group": "采样与平滑",
+     "kind": "num", "min": 2.0, "max": 30.0, "step": 0.5,
+     "note": "单段允许的最大关节变化，超了说明采样太稀或过了奇异点。"},
+    {"key": "tip_speed_mm_s", "label": "指尖速度", "unit": "mm/s", "group": "采样与平滑",
+     "kind": "num", "min": 5.0, "max": 300.0, "step": 5.0,
+     "note": "只用来估时长，不影响实际下发速度。"},
 
-def config_from_env(path: Optional[str] = None) -> TraceConfig:
-    """读一份 JSON 覆盖 DEFAULT；文件不在或字段不认识就保持默认。"""
-    import json
+    # ---- 纸面 ----------------------------------------------------------
+    {"key": "paper_z", "label": "纸面高度", "unit": "mm", "group": "纸面",
+     "kind": "num", "min": 50.0, "max": 600.0, "step": 1.0,
+     "note": "书写时**笔尖**在基座系的 z。开「用标定的笔尖」时量的是笔尖，"
+             "关着时量的是指尖，两者差着一截笔杆。"},
+    {"key": "pen_calibrated", "label": "用标定的笔尖", "group": "纸面", "kind": "bool",
+     "note": "打开后忽略「指尖偏移」，改用握笔标定出来的笔尖（/pen/calibrate）。"},
+    {"key": "workarea_quad", "label": "用教出来的工作区", "group": "纸面", "kind": "bool",
+     "note": "按拖动示教学到的四边形走（纸可能斜着摆）。关掉就退回下面手填的矩形。"},
+    {"key": "z_is_flange", "label": "纸面高度按法兰算", "group": "纸面", "kind": "bool",
+     "note": "拖动示教读的是法兰位姿，所以直写时这一项必须和上一项一起开，"
+             "否则笔整体悬空一个笔长的距离（而且不报错）。"},
+    {"key": "region_x", "label": "可达区 x", "unit": "mm", "group": "纸面",
+     "kind": "pair", "min": -800.0, "max": 800.0, "step": 5.0},
+    {"key": "region_y", "label": "可达区 y", "unit": "mm", "group": "纸面",
+     "kind": "pair", "min": -800.0, "max": 800.0, "step": 5.0},
+    {"key": "canvas_top_is_far", "label": "画布顶边为远端", "group": "纸面", "kind": "bool"},
+    {"key": "mirror_x", "label": "左右镜像", "group": "纸面", "kind": "bool"},
+    {"key": "mirror_y", "label": "上下镜像", "group": "纸面", "kind": "bool"},
+
+    # ---- 接近与归位 ----------------------------------------------------
+    {"key": "approach_lift_mm", "label": "接近抬升", "unit": "mm", "group": "接近与归位",
+     "kind": "num", "min": 10.0, "max": 250.0, "step": 5.0,
+     "note": "竖直抬这么高 → 平移到起点上方 → 竖直落笔。不横扫桌面。"},
+    {"key": "pen_lift_mm", "label": "抬笔高度", "unit": "mm", "group": "接近与归位",
+     "kind": "num", "min": 1.0, "max": 120.0, "step": 1.0,
+     "note": "一笔写完**笔尖**抬离纸面这么多再横移过去。竖直抬、竖直落，不走圆角。"},
+    {"key": "travel_step_mm", "label": "空中步长", "unit": "mm", "group": "接近与归位",
+     "kind": "num", "min": 5.0, "max": 120.0, "step": 5.0,
+     "note": "空中横移的重采样间距。不写字，稀一点更顺。"},
+    {"key": "home_enabled", "label": "执行前回固定高位", "group": "接近与归位", "kind": "bool"},
+    {"key": "home_joints", "label": "归位关节角", "unit": "°", "group": "接近与归位",
+     "kind": "joints"},
+
+    # ---- 手腕走线 ------------------------------------------------------
+    {"key": "wrist_unwind", "label": "允许等效角回缠", "group": "手腕走线", "kind": "bool"},
+    {"key": "wrist_limit_deg", "label": "累计扭转阈值", "unit": "°", "group": "手腕走线",
+     "kind": "num", "min": 90.0, "max": 360.0, "step": 10.0,
+     "note": "|J4/J6| 超过它就做一次整圈复位（约 15 s），所以卡在限位附近。"},
+
+    # ---- 工具与手 ------------------------------------------------------
+    {"key": "tip_offset", "label": "指尖偏移", "unit": "mm", "group": "工具与手",
+     "kind": "joints", "count": 3,
+     "note": "中指指尖相对法兰。近真机时换成实测的笔尖。"},
+    {"key": "tool_roll", "label": "工具 roll", "unit": "°", "group": "工具与手", "kind": "num",
+     "min": -180.0, "max": 360.0, "step": 1.0},
+    {"key": "tool_pitch", "label": "工具 pitch", "unit": "°", "group": "工具与手", "kind": "num",
+     "min": -180.0, "max": 180.0, "step": 1.0},
+    {"key": "tool_yaw", "label": "工具 yaw", "unit": "°", "group": "工具与手", "kind": "num",
+     "min": -180.0, "max": 180.0, "step": 1.0},
+    {"key": "hand_home_enabled", "label": "执行前摆好手型", "group": "工具与手", "kind": "bool"},
+    {"key": "hand_home_pose", "label": "手型", "group": "工具与手", "kind": "choice",
+     "choices": ("fist", "open", "pinch", "point")},
+
+    # ---- 反解 ----------------------------------------------------------
+    {"key": "ik_iters", "label": "反解迭代", "group": "反解", "kind": "num",
+     "min": 10, "max": 200, "step": 5},
+    {"key": "seed_joints", "label": "反解种子", "unit": "°", "group": "反解", "kind": "joints"},
+)
+
+#: key -> spec，供服务端校验
+PARAM_BY_KEY: Dict[str, Dict[str, Any]] = {s["key"]: s for s in PARAM_SPECS}
+
+#: 只读参数（表里照列出，但不给输入框）
+READONLY_KEYS = ("region_width_mm", "region_depth_mm")
+
+
+def config_path() -> Path:
+    """参数文件在哪：``HANDLINK_TRACE_CONFIG`` 或包内 ``config/trace.json``。"""
     import os
 
-    target = path or os.environ.get(ENV_CONFIG)
+    env = os.environ.get(ENV_CONFIG)
+    if env:
+        return Path(env)
+    return Path(__file__).resolve().parent / "config" / "trace.json"
+
+
+def editable_keys() -> Tuple[str, ...]:
+    return tuple(s["key"] for s in PARAM_SPECS if s["kind"] != "read")
+
+
+def save_config(updates: Dict[str, Any], path: Optional[Path] = None) -> TraceConfig:
+    """把 ``updates`` 并进当前配置、落盘，返回新配置。
+
+    只认 :data:`PARAM_BY_KEY` 里的键（未知键直接忽略，比默默写坏文件强）；
+    ``kind == "num"`` 的按 ``min``/``max`` 夹一遍，免得手抖输个 9999 把控制器试崩。
+    """
+    import json
+
+    target = Path(path) if path is not None else config_path()
+    current = config_from_env(str(target) if path is not None else None)
+    merged: Dict[str, Any] = {}
+    for key, value in (updates or {}).items():
+        spec = PARAM_BY_KEY.get(key)
+        if spec is None:
+            continue
+        coerced = _coerce(key, value)
+        if spec["kind"] == "num":
+            lo, hi = spec.get("min"), spec.get("max")
+            if isinstance(coerced, (int, float)):
+                if lo is not None:
+                    coerced = max(lo, coerced)
+                if hi is not None:
+                    coerced = min(hi, coerced)
+        if spec["kind"] == "bool":
+            coerced = bool(coerced)
+        merged[key] = coerced
+    if not merged:
+        return current
+    new = replace(current, **merged)
+    # 整份写回（而不是只写 diff）：文件就是「当前这一套参数」，看得懂也改得动。
+    target.parent.mkdir(parents=True, exist_ok=True)
+    payload = {k: _jsonable(getattr(new, k))
+               for k in TraceConfig.__dataclass_fields__}
+    tmp = target.with_name(target.name + ".tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+                   encoding="utf-8")
+    import os as _os
+    _os.replace(tmp, target)
+    return new
+
+
+def _jsonable(value: Any) -> Any:
+    if isinstance(value, tuple):
+        return [_jsonable(v) for v in value]
+    if isinstance(value, (list,)):
+        return [_jsonable(v) for v in value]
+    return value
+
+
+def config_from_env(path: Optional[str] = None) -> TraceConfig:
+    """读 JSON 覆盖 DEFAULT；文件不在或字段不认识就保持默认。
+
+    **没给 path 时读的就是 config_path()**（环境变量优先，否则包内 trace.json）。
+    这里以前是「只有设了环境变量才读文件」，于是界面上点「保存」、返回里显示的
+    也是新值，但**规划用的还是 DEFAULT**——参数根本没生效。教完工作区却写不出
+    纸上是这个原因之一。
+    """
+    import json
+
+    target = str(path) if path else str(config_path())
     if not target:
         return DEFAULT
     try:
@@ -206,7 +415,8 @@ def _coerce(key: str, value: Any) -> Any:
     if key in ("tip_offset", "seed_joints", "home_joints"):
         return tuple(float(v) for v in value)
     if key in ("canvas_top_is_far", "mirror_x", "mirror_y", "home_enabled",
-               "hand_home_enabled", "wrist_unwind"):
+               "hand_home_enabled", "wrist_unwind", "pen_calibrated",
+               "workarea_quad", "z_is_flange"):
         return bool(value)
     if key == "hand_home_pose":
         return str(value)
@@ -214,7 +424,8 @@ def _coerce(key: str, value: Any) -> Any:
         return int(value)
     if key in ("tool_roll", "tool_pitch", "tool_yaw", "paper_z", "max_step_mm",
                "tip_speed_mm_s", "max_joint_step_deg", "blend_r_mm",
-               "approach_lift_mm", "wrist_limit_deg", "corner_deg"):
+               "approach_lift_mm", "wrist_limit_deg", "corner_deg",
+               "pen_lift_mm", "travel_step_mm"):
         return float(value)
     return value
 
@@ -227,10 +438,23 @@ def canvas_to_paper(u: float, v: float, cfg: TraceConfig = DEFAULT) -> Point:
     u 从左到右，v 从上到下（浏览器画布的坐标系）。
     canvas_top_is_far=True 时，画布顶边是纸的远处。
     """
-    x0, x1 = cfg.region_x
-    y0, y1 = cfg.region_y
     u = min(1.0, max(0.0, float(u)))
     v = min(1.0, max(0.0, float(v)))
+
+    # 拖动示教学过工作区时，直接在那个四边形里映射：纸可能是斜着摆的，
+    # 用「矩形 + 两个镜像开关」最多只能逼近它的轴对齐包围盒。
+    if getattr(cfg, "workarea_quad", True):
+        from . import teach
+
+        area = teach.load()
+        if len(area.corners) == 4:
+            # 教的顺序就是画布的 左上/右上/右下/左下，手上画的 (u,v) 一一对应，
+            # 不需要再猜朝向、也不需要镜像开关。
+            xy = area.xy_of(u, v)
+            return (xy[0], xy[1])
+
+    x0, x1 = cfg.region_x
+    y0, y1 = cfg.region_y
     if cfg.mirror_x:
         u = 1.0 - u
     if cfg.mirror_y:
@@ -243,6 +467,14 @@ def canvas_to_paper(u: float, v: float, cfg: TraceConfig = DEFAULT) -> Point:
 
 def paper_to_canvas(x: float, y: float, cfg: TraceConfig = DEFAULT) -> Point:
     """canvas_to_paper 的逆，用来把算出来的轨迹画回画布。"""
+    if getattr(cfg, "workarea_quad", True):
+        from . import teach
+
+        area = teach.load()
+        if len(area.corners) == 4:
+            uv = teach.quad_xy_to_uv(area.corners, float(x), float(y))
+            return (uv[0], uv[1])
+
     x0, x1 = cfg.region_x
     y0, y1 = cfg.region_y
     u = (float(x) - x0) / (x1 - x0) if x1 != x0 else 0.0
@@ -257,21 +489,56 @@ def paper_to_canvas(x: float, y: float, cfg: TraceConfig = DEFAULT) -> Point:
     return (u, v)
 
 
+def effective_tip(cfg: TraceConfig = DEFAULT) -> Tuple[float, float, float]:
+    """实际用到的那支笔尖（工具系毫米）。
+
+    pen_calibrated 关着就用手填的 tip_offset（指尖模型那一套）；开着就用握笔
+    标定出来的笔尖。**两者不能混用**：前者是"手指尖在哪"，后者是"笔尖在哪"，
+    差着一截笔杆，混着用会让抬笔高度整体错位——笔比指尖长，按指尖算抬 25 mm
+    时笔尖其实还在纸里。
+    """
+    if not getattr(cfg, "pen_calibrated", False):
+        # 手填的 tip_offset 本来就是**基座系**里的偏移（工具朝下时的样子），
+        # 直接拿去减，不用再转。
+        return (float(cfg.tip_offset[0]), float(cfg.tip_offset[1]),
+                float(cfg.tip_offset[2]))
+
+    from . import pengrip
+
+    # 标定出来的笔尖是**工具系**的（+Z 沿工具轴指向指尖）。工具朝下时
+    # 世界偏移正好反号——直接拿它去 tip_to_flange 里减，笔尖会跑到纸下面
+    # 一整个笔长的位置。所以这里按当前工具姿态转一次基座系。
+    R = kin.rpy_to_matrix(math.radians(cfg.tool_roll),
+                          math.radians(cfg.tool_pitch),
+                          math.radians(cfg.tool_yaw))
+    tip = pengrip.load().tip_tool
+    return (float(sum(R[0][j] * tip[j] for j in range(3))),
+            float(sum(R[1][j] * tip[j] for j in range(3))),
+            float(sum(R[2][j] * tip[j] for j in range(3))))
+
+
 def tip_to_flange(x: float, y: float, z: float,
                   cfg: TraceConfig = DEFAULT) -> List[float]:
-    """指尖目标点（基座系毫米）→ 法兰位姿 [x, y, z, rx, ry, rz]。
+    """笔尖目标点（基座系毫米）→ 法兰位姿 [x, y, z, rx, ry, rz]。
 
-    工具朝下时，指尖相对法兰的偏移在基座系里就是 tip_offset 原样。
+    工具朝下时，笔尖相对法兰的偏移在基座系里就是 effective_tip 原样。
     """
-    dx, dy, dz = cfg.tip_offset
+    if getattr(cfg, "z_is_flange", False):
+        # 拖动示教模式下 z 本来就是法兰高度（操作员拿笔尖碰纸、读回的是法兰），
+        # 再减一次笔尖偏移就会把笔尖埋进纸里。
+        return [float(x), float(y), float(z),
+                cfg.tool_roll, cfg.tool_pitch, cfg.tool_yaw]
+    dx, dy, dz = effective_tip(cfg)
     return [float(x) - dx, float(y) - dy, float(z) - dz,
             cfg.tool_roll, cfg.tool_pitch, cfg.tool_yaw]
 
 
 def tip_of_joints(joints: Sequence[float], cfg: TraceConfig = DEFAULT) -> List[float]:
-    """关节角 → 指尖点在基座系里的位置（毫米）。仿真回放和校验都用它。"""
+    """关节角 → 笔尖在基座系里的位置（毫米）。仿真回放和校验都用它。"""
     p, _R = kin.flange(joints)
-    dx, dy, dz = cfg.tip_offset
+    if getattr(cfg, "z_is_flange", False):
+        return [p[0] * 1000.0, p[1] * 1000.0, p[2] * 1000.0]
+    dx, dy, dz = effective_tip(cfg)
     return [p[0] * 1000.0 + dx, p[1] * 1000.0 + dy, p[2] * 1000.0 + dz]
 
 
@@ -380,17 +647,35 @@ def path_length(points: Sequence[Sequence[float]]) -> float:
 # ---------------------------------------------------------------- 反解
 
 def solve_path(paper_points: Sequence[Sequence[float]], cfg: TraceConfig = DEFAULT,
-               seed: Optional[Sequence[float]] = None) -> Dict[str, Any]:
+               seed: Optional[Sequence[float]] = None,
+               zs: Optional[Sequence[float]] = None) -> Dict[str, Any]:
     """指尖平面点串 → 关节序列（warm start 逐点递推）。
 
     解不出的点跳过但记序号，不会中断整条轨迹。
+
+    ``zs`` 给每个点单独的高度（多段轨迹：书写点在纸面，抬笔与横移点在高处），
+    不给就全部用 ``cfg.paper_z``。返回里的 ``kept`` 是被解出来的点在输入里的
+    下标，用来和 kind 对齐。
     """
-    q = kin.clamp([float(v) for v in (seed if seed is not None else cfg.seed_joints)])
+    if seed is not None:
+        start = [float(v) for v in seed]
+    elif getattr(cfg, "workarea_quad", True):
+        # 教过的那个构型永远比手填的种子靠谱：人手掰到那儿说明那一支可达，
+        # 而手填的种子经常落到别的解分支上（肘上/肘下），搜不到就报失败。
+        from . import teach
+
+        taught = teach.load().seed_joints
+        start = list(taught) if taught else list(cfg.seed_joints)
+    else:
+        start = list(cfg.seed_joints)
+    q = kin.clamp(start)
     joints: List[List[float]] = []
     failed: List[int] = []
+    kept: List[int] = []
     max_step = 0.0
     for i, p in enumerate(paper_points):
-        pose = tip_to_flange(p[0], p[1], cfg.paper_z, cfg)
+        z = cfg.paper_z if zs is None else float(zs[i])
+        pose = tip_to_flange(p[0], p[1], z, cfg)
         sol = kin._ik_once(pose, q, iters=cfg.ik_iters)
         if sol is None:
             failed.append(i)
@@ -399,57 +684,166 @@ def solve_path(paper_points: Sequence[Sequence[float]], cfg: TraceConfig = DEFAU
             max_step = max(max_step, max(abs(sol[k] - q[k]) for k in range(6)))
         q = sol
         joints.append(list(q))
+        kept.append(i)
 
     spans: Dict[str, float] = {}
     for k in range(6):
         col = [j[k] for j in joints]
         spans["J%d" % (k + 1)] = round(max(col) - min(col), 2) if col else 0.0
     j6_net = round(joints[-1][5] - joints[0][5], 2) if len(joints) > 1 else 0.0
-    return {"joints": joints, "failed": failed,
+    return {"joints": joints, "failed": failed, "kept": kept,
             "max_step": round(max_step, 3), "spans": spans, "j6_net": j6_net}
 
 
-# ---------------------------------------------------------------- 主入口
+# ---------------------------------------------------------------- 多段轨迹
 
-def trace_to_joints(points_uv: Sequence[Sequence[float]],
-                    cfg: TraceConfig = DEFAULT,
-                    seed: Optional[Sequence[float]] = None,
-                    closed: bool = False) -> Dict[str, Any]:
-    """画布点串（归一化 0~1）→ 完整计划。
+#: 每个点的类型：``write`` 落在纸面上（书写），其余三种在空中（笔抬起来）。
+#:
+#: 为什么整条计划是一维的而不是「若干笔」，见 :func:`trace_strokes_to_joints`。
+KIND_WRITE = "write"
+KIND_LIFT = "lift"      # 从上一笔终点竖直抬到高处
+KIND_TRAVEL = "travel"  # 在空中横移到下一笔起点正上方
+KIND_DOWN = "down"      # 从高处竖直落到下一笔起点
 
-    points_uv 是浏览器里画的折线，每项 [u, v]，取值 0~1。
-    closed=True 时首尾相连（画圆圈用）。
+#: 笔画之间必须「竖直」的那几类点：它们不许带圆角（r>0 / cp>0）。
+#: 一条斜着蹭下去的指令等于笔在下降过程中一边横移，落笔点和笔迹都对不上。
+KIND_AIR = (KIND_LIFT, KIND_TRAVEL, KIND_DOWN)
 
-    返回的 steps 结构与 arm_actions 一致（{"label", "joints"}），
-    所以页面上的预览播放器可以直接复用。
+
+def _clean_stroke(stroke: Sequence[Sequence[float]]) -> List[List[float]]:
+    """把一笔的 [u, v] 洗成 ``[[u, v], ...]``；点不够、格式不对就返回空。"""
+    out: List[List[float]] = []
+    for p in stroke or []:
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            out.append([float(p[0]), float(p[1])])
+    return out if len(out) >= 2 else []
+
+
+def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
+                            cfg: TraceConfig = DEFAULT,
+                            seed: Optional[Sequence[float]] = None,
+                            closed: bool = False) -> Dict[str, Any]:
+    """画布**多段**折线 → 一条完整计划（关节序列 + 每点类型 + 两个高度）。
+
+    和 :func:`trace_to_joints` 的关系：那个是「单笔」的薄包装，这个是真身。
+    一笔一个数组，``closed`` 只作用于最后一笔（画圆时闭合最后那一笔）。
+
+    两个高度
+    --------
+    * **书写高度** ``cfg.paper_z``：指尖贴纸，笔在纸上；
+    * **抬笔高度** ``cfg.paper_z + cfg.pen_lift_mm``：两笔之间的空中高度。
+
+    每一笔之间的连接固定是三段，而且全部是**竖直/水平**的：
+
+    ```
+    写 ... → 抬(lift, 竖直上升) → 移(travel, 空中横移) → 落(down, 竖直下降) → 写 ...
+    ```
+
+    为什么不斜着直线连过去：斜线段会让笔在横移途中一边下降一边擦过纸面，先写的
+    笔画正好在下面；竖直抬 → 水平移 → 竖直落是我们能**确保证明**不蹭纸的唯一走法。
+
+    为什么整条计划是一维的：下发时必须是一条连续的指令流，中间不能「跑一段、停、
+    再连接回第一笔」。所以这里把每一笔、每一段连接都摊平进同一个列表，用 ``kind``
+    和 ``stroke`` 标记归属；服务层按 kind 决定圆角，按 stroke 做校验和回报。
     """
-    raw = [[float(p[0]), float(p[1])] for p in points_uv
-           if isinstance(p, (list, tuple)) and len(p) >= 2]
-    if closed and len(raw) > 2:
-        raw.append(list(raw[0]))
-    if len(raw) < 2:
+    lifts = float(getattr(cfg, "pen_lift_mm", 25.0) or 0.0)
+    travel_step = float(getattr(cfg, "travel_step_mm", 30.0) or 30.0)
+    z_write = float(cfg.paper_z)
+    z_travel = z_write + lifts
+
+    # ---- 1) 逐笔：画布 → 纸面 → 等弧长重采样 ------------------------------
+    # 一笔一笔单独重采样。跨笔重采样会把两笔的间隙当成折线的一部分，笔与笔之间
+    # 会在纸面上连出一条线——那是「写字」和「连笔」的区别，不是参数问题。
+    shots: List[Dict[str, Any]] = []
+    for idx, stroke in enumerate(strokes or []):
+        raw = _clean_stroke(stroke)
+        if not raw:
+            continue
+        if closed and idx == len(strokes) - 1 and len(raw) > 2:
+            raw.append(list(raw[0]))
+        paper = [canvas_to_paper(u, v, cfg) for u, v in raw]
+        sampled = resample(paper, cfg.max_step_mm, corner_deg=cfg.corner_deg)
+        if len(sampled) < 2:
+            continue
+        shots.append({"index": idx, "paper": sampled})
+
+    if not shots:
         return {"ok": False, "error": "至少要两个点才能连成线"}
 
-    paper = [canvas_to_paper(u, v, cfg) for u, v in raw]
-    x0, x1 = cfg.region_x
-    y0, y1 = cfg.region_y
-    outside = sum(1 for x, y in paper if not (x0 <= x <= x1 and y0 <= y <= y1))
+    # ---- 2) 把每一笔和它前面那段「抬 → 移 → 落」摊平成一条点串 --------------
+    pts: List[Tuple[float, float]] = []
+    zs: List[float] = []
+    kinds: List[str] = []
+    stroke_of: List[int] = []       # 这段点属于第几笔（空中段算「下一笔」的）
 
-    sampled = resample(paper, cfg.max_step_mm, corner_deg=cfg.corner_deg)
-    solved = solve_path(sampled, cfg, seed=seed)
+    for n, shot in enumerate(shots):
+        paper = shot["paper"]
+        idx = shot["index"]
+        first = paper[0]
+        if n > 0:
+            tail = pts[-1]
+            # 行走路径：横移的几段端点最多隔一个 travel_step，保证离任何凹角都不远
+            dist = math.dist(tail, first)
+            steps = max(1, int(math.ceil(dist / travel_step - 1e-9))) if travel_step > 0 else 1
+            mid = [(tail[0] + (first[0] - tail[0]) * k / steps,
+                    tail[1] + (first[1] - tail[1]) * k / steps)
+                   for k in range(1, steps)]
+            # 上一笔的终点已经在 (x, y, z_write)：第 0 步就是竖直抬笔
+            if lifts > 0:
+                pts.append(tail); zs.append(z_travel)
+                kinds.append(KIND_LIFT); stroke_of.append(idx)
+            for m in mid:
+                pts.append(m); zs.append(z_travel)
+                kinds.append(KIND_TRAVEL); stroke_of.append(idx)
+            # 最后一小段横移落在起点正上方，然后竖直落笔
+            pts.append(first); zs.append(z_travel)
+            kinds.append(KIND_TRAVEL); stroke_of.append(idx)
+            if lifts > 0:
+                pts.append(first); zs.append(z_write)
+                kinds.append(KIND_DOWN); stroke_of.append(idx)
+        else:
+            pts.append(first); zs.append(z_write)
+            kinds.append(KIND_WRITE); stroke_of.append(idx)
+        for p in paper[1:]:
+            pts.append(p); zs.append(z_write)
+            kinds.append(KIND_WRITE); stroke_of.append(idx)
 
+    # ---- 3) 逐点反解（warm start 一路接续，跨笔也不重置）--------------------
+    solved = solve_path(pts, cfg, seed=seed, zs=zs)
     joints = solved["joints"]
     if not joints:
         return {"ok": False, "error": "整条轨迹都反解失败：检查纸面高度和可达区域",
                 "config": cfg.as_dict()}
 
-    tip_path = [tip_of_joints(q, cfg) for q in joints]
-    steps = [{"label": "轨迹 %d/%d" % (i + 1, len(joints)),
-              "joints": [round(v, 3) for v in q]}
+    kept = solved["kept"]
+    keep_kinds = [kinds[i] for i in kept]
+    keep_stroke = [stroke_of[i] for i in kept]
+    keep_z = [zs[i] for i in kept]
+    kept_pts = [pts[i] for i in kept]
+
+    n_write = keep_kinds.count(KIND_WRITE)
+    write_len = 0.0
+    air_len = 0.0
+    for a in range(1, len(kept_pts)):
+        seg = math.dist(kept_pts[a - 1], kept_pts[a])
+        if keep_kinds[a] == KIND_WRITE and keep_kinds[a - 1] == KIND_WRITE:
+            write_len += seg
+        else:
+            air_len += seg
+
+    x0, x1 = cfg.region_x
+    y0, y1 = cfg.region_y
+    outside = sum(1 for x, y in pts if not (x0 <= x <= x1 and y0 <= y <= y1))
+
+    tips = [tip_of_joints(q, cfg) for q in joints]
+    labels = [("%s %d/%d" % ("书写" if k == KIND_WRITE else "抬笔", i + 1, len(joints)))
+              for i, k in enumerate(keep_kinds)]
+    steps = [{"label": labels[i], "joints": [round(v, 3) for v in q],
+              "kind": keep_kinds[i], "stroke": keep_stroke[i], "z": round(keep_z[i], 2)}
              for i, q in enumerate(joints)]
 
-    length = path_length(sampled)
-    duration = length / cfg.tip_speed_mm_s if cfg.tip_speed_mm_s > 0 else 0.0
+    duration = ((write_len / cfg.tip_speed_mm_s if cfg.tip_speed_mm_s > 0 else 0.0)
+                + (air_len / max(1.0, cfg.tip_speed_mm_s * 2.0)))
     warnings: List[str] = []
     if outside:
         warnings.append("%d 个采样点在可达区外" % outside)
@@ -464,16 +858,25 @@ def trace_to_joints(points_uv: Sequence[Sequence[float]],
     return {
         "ok": True,
         "config": cfg.as_dict(),
-        "paper_points": [[round(x, 2), round(y, 2)] for x, y in sampled],
+        "n_strokes": len(shots),
+        "z_write": round(z_write, 2),
+        "z_travel": round(z_travel, 2),
+        "paper_points": [[round(x, 2), round(y, 2)] for x, y in kept_pts],
         "canvas_points": [[round(u, 5), round(v, 5)]
-                          for u, v in (paper_to_canvas(x, y, cfg) for x, y in sampled)],
+                          for u, v in (paper_to_canvas(x, y, cfg) for x, y in kept_pts)],
+        "kinds": keep_kinds,
+        "stroke_of": keep_stroke,
         "steps": steps,
-        "tip_path": [[round(v, 2) for v in p] for p in tip_path],
+        "tip_path": [[round(v, 2) for v in p] for p in tips],
         "report": {
-            "n_points": len(sampled),
+            "n_strokes": len(shots),
+            "n_points": len(pts),
             "n_joints": len(joints),
+            "n_write": n_write,
+            "n_air": len(joints) - n_write,
             "failed": len(solved["failed"]),
-            "length_mm": round(length, 1),
+            "length_mm": round(write_len, 1),
+            "travel_mm": round(air_len, 1),
             "duration_s": round(duration, 2),
             "spans_deg": solved["spans"],
             "j6_net_deg": solved["j6_net"],
@@ -482,3 +885,19 @@ def trace_to_joints(points_uv: Sequence[Sequence[float]],
         },
         "warnings": warnings,
     }
+
+
+# ---------------------------------------------------------------- 主入口
+
+def trace_to_joints(points_uv: Sequence[Sequence[float]],
+                    cfg: TraceConfig = DEFAULT,
+                    seed: Optional[Sequence[float]] = None,
+                    closed: bool = False) -> Dict[str, Any]:
+    """单笔：画布点串（归一化 0~1）→ 完整计划。
+
+    points_uv 是浏览器里画的**一笔**折线，每项 [u, v]，取值 0~1；
+    多笔请用 :func:`trace_strokes_to_joints`（这里就是它的单笔包装，
+    所以单笔的返回结构里也会多出 kind/stroke/z 三个字段）。
+    closed=True 时首尾相连（画圆圈用）。
+    """
+    return trace_strokes_to_joints([points_uv], cfg, seed=seed, closed=closed)

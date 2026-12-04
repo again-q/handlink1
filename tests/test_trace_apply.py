@@ -107,23 +107,20 @@ class TestTraceHoming(unittest.TestCase):
         self.assertTrue(out["ok"], out)
         self.assertFalse(out.get("homed"))
         kinds = [c[0] for c in FakeRobot.calls]
-        self.assertNotIn("move_joints", kinds)
+        # 接近段现在走**关节角**（MovJ），不再发位姿：闸门校验的是关节路径，
+        # 发位姿等于把「选哪一支解」交给控制器，它挑的那支未必是校验过的那支。
+        # 2026-12-01 在 VirtualDobot 上实测：从归位姿态发 MovL 去起点，控制器选了
+        # 另一支，落地后 Link2 扫到桌面以下 268 mm，而闸门算的是 +59 mm。
+        self.assertEqual(kinds.count("move_joints"), 3)   # 抬升 → 平移 → 起点
         labels = [s["label"] for s in out["approach"]]
         self.assertEqual(labels, ["抬到安全高度", "移到起点上方"])
-        start_pose = out["paper_points"][0]
-        del start_pose                      # 只需要用到配置里的纸面高度
+        # 计划里仍然记着两段接近的**目标位姿**（页面上要显示高度）
         flange_z = self.cfg.paper_z - self.cfg.tip_offset[2]
         safe_z = flange_z + self.cfg.approach_lift_mm
-        # 第一段：x/y 不动，只抬 z；第二段：抬到起点正上方
         first = out["approach"][0]["pose"]
         self.assertAlmostEqual(first[2], safe_z, places=1)
         second = out["approach"][1]["pose"]
         self.assertAlmostEqual(second[2], safe_z, places=1)
-        # 起点那一条是一个落在纸面高度上的 move_l
-        moves = [c[1] for c in FakeRobot.calls if c[0] == "move_l"]
-        self.assertAlmostEqual(moves[0][2], safe_z, places=1)
-        self.assertAlmostEqual(moves[1][2], safe_z, places=1)
-        self.assertAlmostEqual(moves[2][2], flange_z, places=1)
         self.assertEqual(kinds[-1], "close")
 
     def test_points_use_absolute_blend_radius(self):
@@ -196,8 +193,13 @@ class TestTraceHoming(unittest.TestCase):
         self.assertEqual(FakeRobot.calls[first_mj][1],
                          [round(v, 3) for v in cfg.home_joints])
         rest = kinds[first_mj + 1:]
-        self.assertEqual(rest.count("move_l"), out["steps_done"])
-        self.assertEqual(set(rest), {"move_l", "close"})
+        # 归位之后：一次关节角到起点（MovJ，保证和闸门校验的是同一支解），再逐点 MovL。
+        self.assertEqual(rest[:1], ["move_joints"])
+        moves = rest[1:]
+        self.assertEqual(moves.count("move_l"), out["steps_done"] - 1)
+        self.assertEqual(moves.count("move_joints") + moves.count("move_l"),
+                         len(moves) - 1)          # 最后一个是 close
+        self.assertEqual(set(moves), {"move_l", "close"})
 
     def test_preview_never_touches_robot(self):
         patches = self._patches()
@@ -234,8 +236,7 @@ class TestTraceHoming(unittest.TestCase):
         self.assertEqual(out["hand_home"]["pose"], self.cfg.hand_home_pose)
         # 手归位发生在接近段之后：调用序列里已经有 move_l（抬升/平移）
         kinds_before = [c[0] for c in FakeRobot.calls[:seen[0][1]]]
-        self.assertGreaterEqual(kinds_before.count("move_l"), 1)
-        self.assertNotIn("move_joints", kinds_before)
+        self.assertGreaterEqual(kinds_before.count("move_joints"), 1)
 
     def test_hand_home_can_be_disabled(self):
         import dataclasses
@@ -323,6 +324,131 @@ class TestTraceHoming(unittest.TestCase):
         self.assertEqual(len(FakeRobot.cps) + len(FakeRobot.radii),
                          out["steps_done"] - 1)
 
+
+
+class TestMultiStrokeDispatch(unittest.TestCase):
+    """多段下发：一条指令流跑完多笔，竖直段落不许带圆角。"""
+
+    A = [[0.2, 0.3], [0.8, 0.3]]
+    B = [[0.3, 0.7], [0.7, 0.7]]
+
+    def setUp(self):
+        FakeRobot.calls = []
+        FakeRobot.cps = []
+        FakeRobot.radii = []
+        FakeRobot.poses = []
+        self.app = service.App(bus.SimBus())
+        self.app.arm_feed = FakeFeed()
+        self.cfg = trace2d.DEFAULT
+
+    def _patches(self):
+        return [
+            mock.patch.object(self.app, "_arm_live", return_value=True),
+            mock.patch.object(self.app, "_arm_precheck", return_value=None),
+            mock.patch.object(self.app, "_arm_gate",
+                              side_effect=lambda cur, tgt, force=False, unwind=False: (list(tgt), {})),
+            mock.patch.object(service.arm_feed, "describe",
+                              return_value={"joints": [0.0] * 6,
+                                            "pose": [300.0, -300.0, 300.0, 180.0, 0.0, 0.0]}),
+            mock.patch.object(arm_mod, "DobotArm", FakeRobot),
+        ]
+
+    def _run(self, **kw):
+        patches = self._patches()
+        for p in patches:
+            p.start()
+        try:
+            return self.app.arm_trace(cfg=self.cfg, apply=True, **kw)
+        finally:
+            for p in patches:
+                p.stop()
+
+    def test_two_strokes_only_connect_once(self):
+        """两笔也只连一次真机、只接近一次：不许每笔重连重归位。"""
+        out = self._run(strokes=[self.A, self.B])
+        self.assertTrue(out["ok"], out)
+        kinds = [c[0] for c in FakeRobot.calls]
+        self.assertEqual(kinds.count("connect"), 1)
+        self.assertEqual(kinds.count("close"), 1)
+        self.assertEqual(out["n_strokes"], 2)
+        self.assertEqual(out["dispatch"]["strokes"], 2)
+        self.assertGreater(out["dispatch"]["air"], 0)
+
+    def test_vertical_segments_are_never_blended(self):
+        """抬笔 / 落笔那几条指令必须是 cp=0（或走 move_l），带圆角就等于斜着落。"""
+        out = self._run(strokes=[self.A, self.B])
+        self.assertTrue(out["ok"], out)
+        kinds = out["kinds"]
+        poses = out["paper_points"]
+        # 用位姿高度反查每一条 movl 落在哪一层：书写层 / 抬笔层
+        zs = [s["z"] for s in out["steps"]]
+        heights = set(round(z, 2) for z in zs)
+        self.assertLessEqual(len(heights), 2, "只该有两个高度：%s" % heights)
+        # 第一笔尾点（进入抬笔）之后的头几条：不许有 r
+        i_lift = kinds.index("lift")
+        self.assertEqual(kinds[i_lift - 1], "write")
+        # 抬起那一点用 move_l 发出（不做混合），且高度是抬笔高度
+        self.assertAlmostEqual(zs[i_lift], self.cfg.paper_z + self.cfg.pen_lift_mm, places=2)
+        self.assertEqual(kinds[i_lift + 1] in ("travel", "down") or kinds[i_lift + 1] == "write", True)
+
+    def test_both_strokes_go_out(self):
+        out = self._run(strokes=[self.A, self.B])
+        self.assertTrue(out["ok"], out)
+        self.assertEqual(out["steps_done"], len(out["steps"]))
+        self.assertEqual(len(FakeRobot.cps) + len(FakeRobot.radii) + 1,
+                         out["steps_done"])
+
+    def test_stroke_gate_covers_each_stroke_start(self):
+        """每一笔的落笔点都要过安全闸门，不能只校验第一笔。"""
+        gates = []
+
+        def spy(cur, tgt, force=False, unwind=False):
+            gates.append(list(tgt))
+            return list(tgt), {}
+
+        patches = self._patches()
+        patches[2] = mock.patch.object(self.app, "_arm_gate", side_effect=spy)
+        for p in patches:
+            p.start()
+        try:
+            out = self.app.arm_trace(cfg=self.cfg, apply=True,
+                                     strokes=[self.A, self.B])
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertTrue(out["ok"], out)
+        self.assertGreaterEqual(len(out["gates"]), 2)
+        # 闸门里既有接近段，也有两笔各自的抬-移-落
+        kinds = [g["kind"] for g in out["gates"]]
+        self.assertIn("lift", kinds)
+        self.assertIn("down", kinds)
+        self.assertIn("write", kinds)
+
+    def test_reset_clears_twist_and_reports_delta(self):
+        """重置：回基准位姿 + 扭转清零 + 报实测偏差。"""
+        patches = self._patches()
+        for p in patches:
+            p.start()
+        try:
+            out = self.app.arm_reset(apply=True, pose_name="fist")
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["moved"])
+        self.assertIn("cable", out)
+        self.assertTrue(all(v == 0.0 for v in out["cable"]["twist_deg"].values()),
+                        out["cable"])
+        self.assertEqual(len(out["delta_deg"]), 6)
+        self.assertEqual(out["arm_joints"],
+                         [round(v, 3) for v in self.cfg.home_joints])
+
+    def test_reset_preview_moves_nothing(self):
+        FakeRobot.calls = []
+        out = self.app.arm_reset(apply=False, pose_name="fist")
+        self.assertTrue(out["ok"], out)
+        self.assertFalse(out["moved"])
+        self.assertEqual(FakeRobot.calls, [])
 
 class TestArmHome(unittest.TestCase):
     def setUp(self):

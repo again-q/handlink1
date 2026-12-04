@@ -6,9 +6,34 @@
 from __future__ import annotations
 
 import math
+import os
+import pathlib
+import shutil
 import unittest
 
-from handlink import kin, trace2d
+from handlink import hanzi, kin, teach, trace2d
+
+
+def setUpModule():
+    """把配置和工作区都指到空地方去。
+
+    config_from_env 现在会读 config/trace.json（以前只有设了环境变量才读，
+    所以那时测试天然隔离）。而 trace.json / workarea.json 是**机器上的实际
+    状态**——教过工作区之后，画布映射就不再走手填的 region 了，这些测试会
+    集体变红。测的不是"这台机器现在怎么配的"，所以必须先隔离。
+    """
+    global _SCRATCH
+    _SCRATCH = pathlib.Path(__file__).resolve().parent.parent / ".tmp" / "test-trace2d"
+    shutil.rmtree(_SCRATCH, ignore_errors=True)
+    _SCRATCH.mkdir(parents=True, exist_ok=True)
+    os.environ[trace2d.ENV_CONFIG] = str(_SCRATCH / "trace.json")
+    os.environ[teach.ENV_PATH] = str(_SCRATCH / "workarea.json")
+
+
+def tearDownModule():
+    for key in (trace2d.ENV_CONFIG, teach.ENV_PATH):
+        os.environ.pop(key, None)
+    shutil.rmtree(_SCRATCH, ignore_errors=True)
 
 
 class TestCanvasMapping(unittest.TestCase):
@@ -225,6 +250,95 @@ class TestTraceToJoints(unittest.TestCase):
                            % (min_seg, plan["config"]["blend_r_mm"]))
 
 
+
+
+class TestMultiStroke(unittest.TestCase):
+    """多段轨迹：每一笔自己采样，笔与笔之间是「竖抬 → 空中横移 → 竖落」。"""
+
+    A = [[0.2, 0.3], [0.8, 0.3]]
+    B = [[0.3, 0.7], [0.7, 0.7]]
+
+    def test_two_strokes_get_lift_travel_down(self):
+        plan = trace2d.trace_strokes_to_joints([self.A, self.B], trace2d.DEFAULT)
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["report"]["n_strokes"], 2)
+        kinds = plan["kinds"]
+        # 一定有一段「抬 — 移 — 落」夹在两笔之间
+        self.assertIn("lift", kinds)
+        self.assertIn("travel", kinds)
+        self.assertIn("down", kinds)
+        # 顺序上：先写完第一笔，再抬，再移，再落
+        i_lift = kinds.index("lift")
+        self.assertEqual(set(kinds[:i_lift]), {"write"})
+        i_down = kinds.index("down")
+        self.assertEqual(kinds[i_down + 1], "write")
+        self.assertEqual(set(kinds[:i_lift]), {"write"})
+
+    def test_two_heights_are_exact(self):
+        cfg = trace2d.DEFAULT
+        plan = trace2d.trace_strokes_to_joints([self.A, self.B], cfg)
+        self.assertTrue(plan["ok"], plan)
+        self.assertAlmostEqual(plan["z_write"], cfg.paper_z, places=2)
+        self.assertAlmostEqual(plan["z_travel"], cfg.paper_z + cfg.pen_lift_mm, places=2)
+        for step in plan["steps"]:
+            if step["kind"] == "write":
+                self.assertAlmostEqual(step["z"], cfg.paper_z, places=2)
+            elif step["kind"] in ("lift", "travel"):
+                self.assertAlmostEqual(step["z"], cfg.paper_z + cfg.pen_lift_mm, places=2)
+            else:                       # down：落笔的终点就是书写高度
+                self.assertAlmostEqual(step["z"], cfg.paper_z, places=2)
+
+    def test_strokes_are_not_joined_on_paper(self):
+        """两笔之间不能在纸面上连出一条线：书写点的数量必须等于两笔各自的和。"""
+        import dataclasses
+        cfg = dataclasses.replace(trace2d.DEFAULT, corner_deg=0.0)
+        npt = lambda s: len(trace2d.trace_strokes_to_joints([s], cfg)["paper_points"])
+        both = trace2d.trace_strokes_to_joints([self.A, self.B], cfg)
+        # 每一笔的点都带着自己的笔号，而且一笔都没少（没有被合并到上一笔里）
+        per = {}
+        for s in both["stroke_of"]:
+            per[s] = per.get(s, 0) + 1
+        self.assertEqual(per[0], npt(self.A))
+        # 第 2 笔多出来的点是它前面那段「抬 — 移 — 落」的连接段
+        self.assertGreater(per[1], npt(self.B))
+        # 书写点：第 2 笔的落笔点记作 down（已经落在书写高度），所以少 1
+        self.assertEqual(both["report"]["n_write"], npt(self.A) + npt(self.B) - 1)
+
+    def test_single_stroke_matches_old_entry(self):
+        a = trace2d.trace_to_joints(self.A)
+        b = trace2d.trace_strokes_to_joints([self.A])
+        self.assertEqual(len(a["steps"]), len(b["steps"]))
+        self.assertEqual(a["paper_points"], b["paper_points"])
+
+    def test_zero_lift_keeps_everything_on_paper(self):
+        """抬笔高度设 0 就退化成「贴着纸面横移」，不该再冒出竖直段。"""
+        import dataclasses
+        cfg = dataclasses.replace(trace2d.DEFAULT, pen_lift_mm=0.0)
+        plan = trace2d.trace_strokes_to_joints([self.A, self.B], cfg)
+        self.assertTrue(plan["ok"], plan)
+        self.assertNotIn("lift", plan["kinds"])
+        self.assertNotIn("down", plan["kinds"])
+        self.assertIn("travel", plan["kinds"])
+        for step in plan["steps"]:
+            self.assertAlmostEqual(step["z"], cfg.paper_z, places=2)
+
+    def test_closed_only_closes_last_stroke(self):
+        tri = [[0.2, 0.2], [0.6, 0.2], [0.4, 0.6]]
+        plan = trace2d.trace_strokes_to_joints([self.A, tri], trace2d.DEFAULT, closed=True)
+        self.assertTrue(plan["ok"], plan)
+        on_paper = [(p, s) for p, k, s in zip(plan["paper_points"], plan["kinds"],
+                                             plan["stroke_of"]) if k in ("write", "down")]
+        first_of_1 = next(p for p, s in on_paper if s == 1)
+        last_of_1 = [p for p, s in on_paper if s == 1][-1]
+        self.assertAlmostEqual(first_of_1[0], last_of_1[0], places=6)
+        self.assertAlmostEqual(first_of_1[1], last_of_1[1], places=6)
+
+    def test_stroke_with_one_point_is_ignored(self):
+        plan = trace2d.trace_strokes_to_joints([self.A, [[0.5, 0.5]]], trace2d.DEFAULT)
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["report"]["n_strokes"], 1)
+
+
 class TestConfig(unittest.TestCase):
     def test_config_is_overridable(self):
         """接真机时要能只改配置，不动算法。"""
@@ -337,3 +451,72 @@ class TestMirror(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestHanzi(unittest.TestCase):
+    """字体转轨迹：笔画中心线 + 笔顺，字号按毫米排。"""
+
+    RAW = {"character": "X",
+           "medians": [[[100, 900], [500, 900], [900, 900]],
+                       [[500, 850], [500, 100]]],
+           "strokes": []}
+
+    def test_strokes_are_normalised_with_v_down(self):
+        st = hanzi.strokes_of("X", self.RAW)
+        self.assertEqual(len(st), 2)
+        for stroke in st:
+            for u, v in stroke:
+                self.assertGreaterEqual(u, 0.0)
+                self.assertLessEqual(u, 1.0)
+                self.assertGreaterEqual(v, 0.0)
+                self.assertLessEqual(v, 1.0)
+        # 第一笔在原图 y=900（靠下），v 应该接近 0.88；不能被翻成 0.12
+        self.assertAlmostEqual(st[0][0][1], 900 / 1024, places=3)
+
+    def test_strokes_keep_order(self):
+        """笔顺必须保持原样：返回的第 0 笔就是数据里的第 0 笔。"""
+        st = hanzi.strokes_of("X", self.RAW)
+        self.assertEqual(len(st), 2)
+        # 第 0 笔是一条横线（三点 y 相同）；第 1 笔是一条竖线（两点 x 相同）
+        self.assertEqual(len({round(p[1], 6) for p in st[0]}), 1)
+        self.assertEqual(len({round(p[0], 6) for p in st[1]}), 1)
+
+    def test_text_is_laid_out_left_to_right(self):
+        def raw_of(_ch):
+            return self.RAW
+        s = hanzi.text_strokes("ab", trace2d.DEFAULT, em_mm=100, raw_of=raw_of)
+        xs = [p[0] for stroke in s for p in stroke]
+        mid = (min(xs) + max(xs)) / 2
+        first = [p[0] for p in s[0]]
+        last = [p[0] for p in s[-1]]
+        self.assertLess(max(first), mid)     # 第一个字在左半
+        self.assertGreater(max(last), mid)   # 第二个字在右半
+
+    def test_font_size_is_respected_in_millimetres(self):
+        def raw_of(_ch):
+            return self.RAW
+        cfg = trace2d.DEFAULT
+        for em in (60.0, 120.0):
+            s = hanzi.text_strokes("A", cfg, em_mm=em, raw_of=raw_of)
+            paper = [trace2d.canvas_to_paper(u, v, cfg) for u, v in s[0]]
+            width = max(p[0] for p in paper) - min(p[0] for p in paper)
+            # 第一笔横跨字形 800/1024，所以纸面宽度 ≈ em * 0.78
+            self.assertAlmostEqual(width, em * (800 / 1024), delta=em * 0.06)
+
+    def test_em_is_clamped_to_the_reachable_region(self):
+        def raw_of(_ch):
+            return self.RAW
+        cfg = trace2d.DEFAULT
+        huge = hanzi.text_strokes("AAAA", cfg, em_mm=9999.0, raw_of=raw_of)
+        cfgw = cfg.region_x[1] - cfg.region_x[0]
+        paper = [trace2d.canvas_to_paper(u, v, cfg) for u, v in huge[0]]
+        self.assertLessEqual(max(p[0] for p in paper) - min(p[0] for p in paper),
+                             cfgw + 1.0)
+
+    def test_default_plan_is_writable(self):
+        plan = hanzi.plan("王")
+        self.assertTrue(plan["ok"], plan)
+        self.assertEqual(plan["report"]["n_strokes"], 4)
+        self.assertEqual(plan["report"]["failed"], 0)
+        self.assertLess(plan["report"]["max_joint_step_deg"], 12.0)
+
