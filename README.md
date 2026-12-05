@@ -728,3 +728,9 @@ python -m unittest tests.test_pick_realistic -v    # 抓取在「会卡住」的
 `test_pick_realistic`(6) + `test_service_sim_arm`(4) + `test_service_virtual_dobot`(4) +
 `test_faults`(11)。一键自检（仿真 vs 真机数字对照）：`python scripts/sim_report.py`。
 
+
+---
+
+## 许可证
+
+MIT。用这个仓库的代码请保留版权声明；**做成衍生项目（客户端、改造版）时，请在 README 开头注明来源并链接回本仓库**——不是法律的强制，是社团的规矩。
