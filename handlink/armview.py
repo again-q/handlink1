@@ -429,6 +429,8 @@ details.adv>summary:hover{color:#fff}
                   <button id="btnPadHome">抬升</button>
                   <button id="btnPadReset" title="回基准位姿，并清掉手腕累计扭转">重置</button>
                   <label class="check" style="margin-left:auto"><input type="checkbox" id="cbPadClosed"> 闭合</label>
+                  <label class="check" title="只做 mujoco 物理回放（峰值接触力/稳态拖笔力/滑移），不下发真机">
+                    <input type="checkbox" id="cbPadPhysics"> 物理仿真</label>
                 </div>
                 <details class="adv"><summary>高级：平滑与采样</summary>
                   <table class="pt" id="tblTrace"></table>
@@ -455,6 +457,7 @@ details.adv>summary:hover{color:#fff}
                   <span id="spdStat" style="display:none">4×</span>
                 </div>
                 <div id="padMsg" class="muted" style="font-size:11px;line-height:1.5">—</div>
+                <div id="padPhys" class="muted" style="font-size:11px;line-height:1.5"></div>
               </div>
             </div>
 
@@ -2112,7 +2115,22 @@ function padDropPlan() {
   stopTrace();
   PAD.steps = null; PAD.durationMs = 0; PAD.previewed = false;
   PAD.kinds = []; PAD.airLine = null;
+  padShowPhysics(null);
   updatePadSendState(); syncDock();
+}
+
+/** 物理仿真结果：三个数比一句「成功」有用——峰值接触力 / 稳态拖笔力 / 滑移。 */
+function padShowPhysics(phys) {
+  const el = $("padPhys");
+  if (!el) return;
+  if (!phys) { el.textContent = ""; el.style.color = ""; return; }
+  const n = (v, unit) => (v == null ? "—" : (Math.round(Number(v) * 100) / 100) + " " + unit);
+  const warns = phys.warnings || [];
+  el.textContent = "峰值接触力 " + n(phys.peak_contact_n, "N")
+    + " · 稳态拖笔力 " + n(phys.steady_force_n, "N")
+    + " · 滑移 " + n(phys.slip_mm, "mm")
+    + (warns.length ? " · 警告 " + warns.join("；") : "");
+  el.style.color = warns.length ? "#fbbf24" : "#86efac";
 }
 
 function padInit() {
@@ -2400,8 +2418,9 @@ async function padPlan(mode) {
   const strokes = padAllStrokes();
   if (PAD.busy || !strokes.length) return;
   const play = mode === "play";
+  const physics = $("cbPadPhysics").checked;
   PAD.busy = true;
-  $("padMsg").textContent = "规划中…";
+  $("padMsg").textContent = physics ? "物理仿真规划中…" : "规划中…";
   $("padMsg").style.color = "";
   try {
     const r = await fetch("/arm/trace", {
@@ -2410,20 +2429,24 @@ async function padPlan(mode) {
                              closed: $("cbPadClosed").checked,
                              home: $("cbHome").checked,
                              hand_pose: $("selHandPose").value,
+                             sim: physics ? "physics" : "",
                              config: { mirror_x: $("cbMirrorX").checked,
                                        mirror_y: $("cbMirrorY").checked } }),
     });
     const j = await r.json();
     if (!j.ok) {
-      $("padMsg").textContent = "规划失败：" + (j.error || "未知");
+      $("padMsg").textContent = "规划失败：" + (j.error || j.reason || "未知");
       $("padMsg").style.color = "#fca5a5";
+      padShowPhysics(null);
       return;
     }
     const rep = j.report;
     $("padMsg").textContent = (rep.n_strokes || 1) + " 笔 / " + rep.n_joints + " 点 / "
       + rep.length_mm + " mm 书写 + " + (rep.travel_mm || 0) + " mm 空中 / "
       + rep.duration_s + " s（失败 " + rep.failed + "）";
+    if (j.physics) $("padMsg").textContent += "  · " + (j.reason || "物理仿真（未下发真机）");
     $("padMsg").style.color = (rep.failed || (j.warnings || []).length) ? "#fbbf24" : "#86efac";
+    padShowPhysics(j.physics);
     $("padStat").textContent = (rep.n_strokes || 1) + " 笔 · " + rep.n_joints + " 点";
     if (j.config) {
       const e = trace2dRegionText(j.config);
@@ -3028,14 +3051,17 @@ async function hanziPlan(mode) {
 async function padSend(force) {
   const strokes = padAllStrokes();
   if (PAD.busy || !strokes.length) return;
-  const warn = force
-    ? "⚠ 强制下发（force=true）：跳过碰撞红线和视觉时效，服务端仍会拦手腕超缠、"
-      + "未使能、报警、运动中。\n\n确认工作空间里没有人、且你清楚这条路径的间距？"
-    : "真机会沿这条线走，确认工作空间里没有人、纸面已空？";
+  const physics = $("cbPadPhysics").checked;
+  const warn = physics
+    ? "物理仿真：只回放这条轨迹算接触力/滑移，不会下发真机。\n\n继续？"
+    : (force
+      ? "⚠ 强制下发（force=true）：跳过碰撞红线和视觉时效，服务端仍会拦手腕超缠、"
+        + "未使能、报警、运动中。\n\n确认工作空间里没有人、且你清楚这条路径的间距？"
+      : "真机会沿这条线走，确认工作空间里没有人、纸面已空？");
   if (!confirm(warn)) return;
   PAD.busy = true;
-  setStep(3);
-  $("padMsg").textContent = "真机执行中…";
+  setStep(physics ? 2 : 3);
+  $("padMsg").textContent = physics ? "物理仿真中…" : "真机执行中…";
   const t0 = performance.now();
   try {
     const r = await fetch("/arm/trace", {
@@ -3044,12 +3070,23 @@ async function padSend(force) {
                              closed: $("cbPadClosed").checked,
                              home: $("cbHome").checked,
                              hand_pose: $("selHandPose").value,
+                             sim: physics ? "physics" : "",
                              config: { mirror_x: $("cbMirrorX").checked,
                                        mirror_y: $("cbMirrorY").checked },
                              force: !!force,
                              speed: Math.max(1, Math.min(100, Number($("enSpeed").value) || 20)) }),
     });
     const j = await r.json();
+    padShowPhysics(j.physics);
+    if (j.physics) {
+      // 物理仿真没有 dispatch 段：moved 恒为 False，结果就是那三个力和滑移
+      $("padMsg").textContent = j.reason || "物理仿真（未下发真机）";
+      $("padMsg").style.color = "#86efac";
+      setDockRes("物理仿真（未下发真机）· 结果见写字板", "#86efac");
+      syncDock();
+      poll();
+      return;
+    }
     const d = j.dispatch || {};
     const tm = j.timings || {};
     const step = (j.report && j.report.max_joint_step_deg) || 0;

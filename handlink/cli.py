@@ -131,7 +131,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
         hand_bus.open()
     else:
         hand_bus = bus_mod.open_sim()
-    app = service.App(hand_bus, root=args.root, points_dir=args.points_dir)
+    app = service.App(hand_bus, root=args.root, points_dir=args.points_dir,
+                      physics_sim=bool(getattr(args, "sim_physics", False)))
     arm_ip = getattr(args, "arm", None)
     if getattr(args, "sim_arm", False):
         # 虚拟 Nova 5：真 29999 + 30004，端口由系统分配，不和真机抢
@@ -420,6 +421,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--sim-arm", action="store_true",
                    help="不接真机：起一个进程内虚拟 Nova 5（真 29999/30004 协议），"
                         "三维视图、使能、组动作全都走真链路")
+    s.add_argument("--sim-physics", action="store_true",
+                   help="允许 /arm/trace 的 sim=physics：写笔画在 MuJoCo 里回放测力"
+                        "（峰值接触力/稳态拖笔力/滑移），不下发真机。需装 mujoco")
     s.add_argument("--glove", action="store_true",
                    help="同时收 MotionVenus 数据手套（UDP 5001）")
     s.add_argument("--glove-udp", type=int, default=glove_mod.DEFAULT_UDP)

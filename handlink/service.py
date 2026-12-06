@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import math
@@ -41,6 +42,28 @@ from . import recorder as rec_mod
 from . import scene as scene_mod
 from . import hanzi, pengrip, skills, spec, store, tablescan, teach as teach_mod, trace2d, webui
 
+# 物理仿真（Tier 2）：handlink/physsim.py 是**可选**模块——没有 arm64 Python +
+# mujoco 时它自己会把 AVAILABLE 置 False；「模块文件都还不存在」也一起兜住，
+# service 在任何 Python 下都能正常 import。测试靠 monkeypatch 这里引用的
+# ``physsim_mod`` 来模拟「没装 / 装了」两种环境，所以别在函数里 from-import 布尔值。
+try:
+    from . import physsim as physsim_mod
+except Exception:                      # pragma: no cover - 取决于环境
+    physsim_mod = None
+
+#: 物理仿真缺依赖时给用户的一行安装指引（与 physsim CLI 的 INSTALL_HINT 同一句，
+#: 模块在时优先用它自己的，保证两处文案不会各说各的）
+PHYSSIM_INSTALL_HINT = (
+    "装物理引擎：uv python install 3.12 → uv venv → "
+    "uv pip install numpy opencv-python-headless mujoco"
+)
+
+
+def physsim_install_hint() -> str:
+    """缺 mujoco 时那一行指引：physsim 模块自带的优先，没有就用本文件的兜底。"""
+    return str(getattr(physsim_mod, "INSTALL_HINT", "") or PHYSSIM_INSTALL_HINT)
+
+
 # 网页 / JSON 接口的默认端口。新版统一用 8766（旧版是 8765），
 # 两个端口可以同时各起一个服务，互不抢占。
 DEFAULT_PORT = 8766
@@ -50,8 +73,11 @@ class App:
     """服务状态与业务动作。"""
 
     def __init__(self, hand_bus: bus_mod.HandBus, root: Optional[Path] = None,
-                 points_dir: Optional[Path] = None, workdir: Optional[Path] = None) -> None:
+                 points_dir: Optional[Path] = None, workdir: Optional[Path] = None,
+                 physics_sim: bool = False) -> None:
         self.bus = hand_bus
+        #: --sim-physics：允许 /arm/trace 的 sim=physics（只做物理回放，不下发真机）
+        self.physics_sim = bool(physics_sim)
         self.dirs = store.dirs(root)
         self.dirs.points = Path(points_dir) if points_dir else self.dirs.points
         self.workdir = Path(workdir) if workdir else Path.cwd()
@@ -1402,12 +1428,17 @@ class App:
                   apply: bool = False, seed: Optional[List[float]] = None,
                   closed: bool = False, speed: Optional[float] = None,
                   force: bool = False, strokes: Optional[List[Any]] = None,
-                  hand_pose: Optional[str] = None) -> Dict[str, Any]:
+                  hand_pose: Optional[str] = None,
+                  sim: Optional[str] = None) -> Dict[str, Any]:
         """二维手绘轨迹（单笔 points 或多笔 strokes）→ 关节序列；apply 才动臂。
 
         规划全部在 trace2d 里做完（画布 → 纸面 → 指尖 → 法兰 → 关节），
         所以「预览看到的关节流」和「下发下去的关节流」是同一份数据，
         不会出现预览一套、真机另一套。
+
+        ``sim="physics"``：只把这条规划交给物理引擎（physsim）回放测力，
+        **不连真机、不下发**；返回的 ``out["physics"]`` 里是峰值接触力 /
+        稳态拖笔力 / 滑移。需要 ``--sim-physics`` 启动，且装了 mujoco。
 
         **多段**：每一笔自己重采样、自己反解，笔与笔之间插「竖直抬起 → 空中横移 →
         竖直落下」三段（两个高度：书写 paper_z、抬笔 paper_z + pen_lift_mm）。
@@ -1422,6 +1453,15 @@ class App:
         if hand_pose:
             conf = dataclasses.replace(conf, hand_home_pose=str(hand_pose))
         shots = strokes if strokes else ([points] if points else [])
+        physics_mode = str(sim or "").strip().lower() == "physics"
+        if physics_mode:
+            # 开关与依赖先拦：没开或没装就别白规划一遍，也省得让人以为在算力
+            if not self.physics_sim:
+                return {"ok": False,
+                        "reason": "物理仿真未启用：用 --sim-physics 启动服务"}
+            if physsim_mod is None or not getattr(physsim_mod, "AVAILABLE", False):
+                return {"ok": False,
+                        "reason": "物理仿真不可用（没装 mujoco）。" + physsim_install_hint()}
         plan = trace2d.trace_strokes_to_joints(shots, conf, seed=seed,
                                                closed=bool(closed))
         if not plan.get("ok"):
@@ -1451,6 +1491,28 @@ class App:
             "stroke_of": stroke_of,
             "steps": plan["steps"],
         }
+
+        if physics_mode:
+            # 同一条规划交给物理引擎回放：plan 是上面 preview 用的**同一份**
+            # （replay_stroke 收到 plan 就不再内部重规划），力/滑移量的是
+            # 用户看到的那条线。physsim 的接口见 handlink/physsim.py。
+            try:
+                physics = physsim_mod.replay_stroke(conf, shots, plan=plan)
+            except Exception as exc:      # 引擎内部报错不该把服务打成 500
+                return {"ok": False, "reason": "物理仿真失败：%s" % exc}
+            out["physics"] = physics
+            out["moved"] = False
+            if not physics.get("ok"):
+                # 引擎内部失败（规划/建模型等）不能冒充成功：带上原因，
+                # 物理数据仍挂在 out["physics"] 里供排查。
+                out["ok"] = False
+                out["reason"] = ("物理仿真失败：%s"
+                                 % (physics.get("error")
+                                    or "；".join(physics.get("warnings") or [])[:200]
+                                    or "未知"))
+                return out
+            out["reason"] = "物理仿真（未下发真机）"
+            return out
 
         if not apply:
             self.arm_sim_joints = list(joints[-1])
@@ -2428,6 +2490,7 @@ class Handler(BaseHTTPRequestHandler):
             #   {"strokes":[[[u,v],...],...],        # 多笔，一笔一个数组
             #    "points":[[u,v],...],              # 兼容单笔，等价 strokes=[points]
             #    "apply":false, "closed":false, "speed":20,
+            #    "sim":"physics",                   # 只做物理回放，不下发真机
             #    "config":{...可覆盖 TraceConfig...}}
             pts = data.get("points") or []
             shots = data.get("strokes") or []
@@ -2458,7 +2521,8 @@ class Handler(BaseHTTPRequestHandler):
                                       speed=data.get("speed"),
                                       force=bool(data.get("force", False)),
                                       strokes=shots,
-                                      hand_pose=data.get("hand_pose"))
+                                      hand_pose=data.get("hand_pose"),
+                                      sim=data.get("sim"))
             except (TypeError, ValueError) as exc:
                 return self._send(400, {"ok": False, "error": f"参数不对：{exc}"})
             return self._send(200 if result.get("ok") else 422, result)
@@ -3192,3 +3256,74 @@ def serve(app: App, host: str = "127.0.0.1", port: int = DEFAULT_PORT) -> None: 
         pass
     finally:
         httpd.shutdown()
+
+
+def serve_parser() -> argparse.ArgumentParser:
+    """serve 的参数表（``--sim-arm`` 的解析风格）。
+
+    ``--sim-arm`` / ``--sim-physics`` 这类「用仿真代替硬件」的开关和 App 的字段
+    一一对应。``handlink serve`` 子命令可以用 ``parents=[service.serve_parser()]``
+    共享同一份定义，不必两处各写一遍。
+    """
+    p = argparse.ArgumentParser(prog="handlink-serve", description="本地 HTTP 服务")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=DEFAULT_PORT,
+                   help=f"HTTP 端口（默认 {DEFAULT_PORT}）")
+    p.add_argument("--root")
+    p.add_argument("--points-dir")
+    p.add_argument("--bus", dest="bus_name", choices=["sim", "can"], default="sim",
+                   help="sim=仿真（默认），can=真机")
+    p.add_argument("--dll", help="ECanVci64.dll 路径（can 模式）")
+    p.add_argument("--hand", help="手部 CAN ID，如 0x65；留空自动识别")
+    p.add_argument("--arm", metavar="IP",
+                   help="协作臂 IP（如 192.168.5.1）；给了就连 30004，没接则三维视图用仿真")
+    p.add_argument("--sim-arm", action="store_true",
+                   help="不接真机：起一个进程内虚拟 Nova 5（真 29999/30004 协议）")
+    p.add_argument("--sim-physics", action="store_true",
+                   help="允许物理仿真：/arm/trace 传 sim=physics 时用 mujoco 回放测力，"
+                        "不下发真机（需要 arm64 Python + mujoco）")
+    return p
+
+
+def main(argv: Optional[List[str]] = None) -> int:  # pragma: no cover - 起服务
+    """``python -m handlink.service``：和 ``handlink serve`` 同一套开关。"""
+    args = serve_parser().parse_args(argv)
+    if args.bus_name == "can":
+        from .canbus import DEFAULT_DLL, CanBus
+
+        hand_bus = CanBus(dll=args.dll or DEFAULT_DLL,
+                          hand_id=(int(args.hand, 0) if args.hand else None))
+        hand_bus.open()
+    else:
+        hand_bus = bus_mod.open_sim()
+    app = App(hand_bus, root=Path(args.root) if args.root else None,
+              points_dir=Path(args.points_dir) if args.points_dir else None,
+              physics_sim=bool(args.sim_physics))
+    if args.sim_arm:
+        if app.attach_sim_arm():
+            print(f"协作臂:   仿真 VirtualDobot 已启动"
+                  f"（29999→{app.arm_port}，30004→{app.arm_feed.port}）")
+        else:
+            print(f"协作臂:   仿真启动失败 —— {app.arm_error}，三维视图退回静态仿真")
+    elif args.arm:
+        if app.attach_arm(args.arm):
+            print(f"协作臂:   {args.arm} 已连上（30004 反馈）")
+        else:
+            print(f"协作臂:   {args.arm} 连不上 —— {app.arm_error}，三维视图退回仿真")
+    if args.sim_physics:
+        if physsim_mod is None or not getattr(physsim_mod, "AVAILABLE", False):
+            print(f"物理仿真: 开关已打开，但引擎不可用 —— {physsim_install_hint()}", flush=True)
+        else:
+            print("物理仿真: 已启用（/arm/trace 的 sim=physics）", flush=True)
+    print(f"演示页:   http://{args.host}:{args.port}/demo", flush=True)
+    try:
+        serve(app, args.host, args.port)
+    finally:
+        app.camera.close()
+        app.close_arm()
+        hand_bus.close()
+    return 0
+
+
+if __name__ == "__main__":                   # pragma: no cover
+    raise SystemExit(main())
