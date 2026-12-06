@@ -556,6 +556,63 @@ class TestHomeStages(unittest.TestCase):
         self.assertEqual(plan["plan"], "direct")
 
 
+class FakeSafetyFeed:
+    """30004 的一帧子集，字段够 arm_feed.describe() 用。"""
+
+    def __init__(self, safety=0x3F):
+        self.safety = safety
+
+    def snapshot(self):
+        return {
+            "RobotMode": 5,
+            "EnableStatus": 1,
+            "ErrorStatus": 0,
+            "RunningStatus": 0,
+            "BrakeStatus": 0,
+            "CollisionState": 0,
+            "ToolVectorActual": [400.0, 0.0, 300.0, 180.0, 0.0, 0.0],
+            "QActual": [0.0] * 6,
+            "IActual": [0.0] * 6,
+            "SpeedScaling": 20.0,
+            "VRobot": 48.0,
+            "RunTime": 1000,
+            "SafetyState": self.safety,
+        }
+
+    def age(self):
+        return 0.0
+
+
+class TestEstopRefusedBeforeConnect(unittest.TestCase):
+    """急停时 arm_trace 必须在下发前就拒，且一个连接都不许开。
+
+    2026-11-27 的修复只在 stash 里躺过、没回流；这里钉住它的判定依据：
+    describe() 的 safety.estop（SafetyState 低有效，arm_feed.py 取反后的布尔值）。
+    """
+
+    def setUp(self):
+        FakeRobot.calls = []
+        self.app = service.App(bus.SimBus())
+        self.app.arm_feed = FakeSafetyFeed(0xFE)   # bit0 清掉 = 急停
+        self.cfg = trace2d.DEFAULT
+        self.pts = [[0.2, 0.5], [0.8, 0.5]]
+
+    def test_arm_trace_apply_is_refused_and_robot_untouched(self):
+        patches = [
+            mock.patch.object(self.app, "_arm_live", return_value=True),
+            mock.patch.object(service.arm_mod, "DobotArm", FakeRobot),
+        ]
+        for p in patches:
+            p.start()
+        try:
+            out = self.app.arm_trace(self.pts, cfg=self.cfg, apply=True)
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertFalse(out["ok"], out)
+        self.assertIn("急停", out["reason"])
+        self.assertEqual(FakeRobot.calls, [])
+
 
 if __name__ == "__main__":
     unittest.main()

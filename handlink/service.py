@@ -994,7 +994,7 @@ class App:
         return best[1] if best else None
 
     def _arm_precheck(self) -> Optional[Dict[str, Any]]:
-        """真机能不能接指令：在线 / 使能 / 无报警 / 没在动。通过返回 ``None``。"""
+        """真机能不能接指令：在线 / 使能 / 无报警 / 安全链正常 / 没在动。通过返回 ``None``。"""
         if not self._arm_live():
             return {"ok": False, "reason": "真机不在线（30004 没有数据）"}
         described = arm_feed.describe(self.arm_feed.snapshot())
@@ -1002,6 +1002,20 @@ class App:
             return {"ok": False, "reason": "臂未使能"}
         if described["error"]:
             return {"ok": False, "reason": f"臂有报警 {described['error']}"}
+        # 急停 / 防护停止时 GetErrorID() 可能是全空的，不能把「没报警」当成
+        # 「可以动」。 SafetyState 是低有效，describe() 已经取反成布尔值
+        # （见 arm_feed.describe 的 safety 段）。
+        safety = described.get("safety") or {}
+        if safety.get("estop"):
+            return {"ok": False,
+                    "reason": "急停中：先人工排除安全回路再复位，"
+                              "不要在急停状态下下发动作",
+                    "safety": safety}
+        if safety.get("protective_stop"):
+            return {"ok": False,
+                    "reason": "防护停止中：先人工排除安全回路再复位，"
+                              "不要在防护停止状态下下发动作",
+                    "safety": safety}
         if described["running"]:
             return {"ok": False, "reason": "臂正在运动"}
         return None
