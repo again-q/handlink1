@@ -2480,7 +2480,8 @@ function padShowTip(tipPath, zWrite, zTravel) {
   if (!tipPath.length) return;
   const pts = tipPath.map((p) => new THREE.Vector3(p[0] / 1000, p[1] / 1000, p[2] / 1000));
   const kinds = PAD.kinds || [];
-  const isAir = (i) => kinds[i] && kinds[i] !== "write";
+  const isAir = (i) => { const k = kinds[i];
+    return k && k !== "write" && k !== "lead" && k !== "retract"; };
   const zLow = (zWrite != null) ? zWrite / 1000 : null;
   const zHigh = (zTravel != null) ? zTravel / 1000 : null;
 

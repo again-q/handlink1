@@ -175,6 +175,34 @@ class TraceConfig:
     #: 知道笔尖偏移是多少（固定姿态下它是个常数）。
     z_is_flange: bool = False
 
+    # ---- 毛笔笔法（起笔藏锋 / 顿笔深按 / 收笔回锋）---------------------
+    #:
+    #: 依据 docs/毛笔笔法技术验证报告-2026-12-04.md 的四项离线验证
+    #: （滞后仿真 V1 / 结构兼容 V2 / 洇墨包络 V3 / z 轮廓 V4）。
+    #: **默认全部关闭**：打开即启用，参数是验证建议值——
+    #: **真机半小时标定（圆珠笔对照 + 毛笔扫档 + 滴墨校 K）之前一律视为未标定**。
+    brush_enabled: bool = False
+    #: 起笔预段长度（毫米）：落笔点沿行笔**反方向**外移这么多，落笔后先画到
+    #: 纸面起点，起笔墨迹落在真正的起笔点之前（藏锋）。
+    #: 物理依据：一阶滞后下稳态滞后 = τ·v，lead 补的是稳态残差；2.0 是 τ=0.1s
+    #: 假设下的建议值，τ 要真机标定。
+    brush_lead_mm: float = 2.0
+    #: 起笔深按量（毫米，相对纸面向下）。V4 实测 −2mm 全解（0 失败）、关节跳变
+    #: 与基准完全相同，−20mm 依旧安全；顿笔用 z 深按表达，不用重复点
+    #: （重复点会被 resample 静默删掉，下发层还有零长度 MovL 风险）。
+    brush_press_mm: float = 2.0
+    #: 深按影响的弧长（毫米，从每笔纸面起点算起）：这段内 z 从「纸面 − press」
+    #: 线性回到纸面，之外维持纸面高度。默认 8mm 在 15mm 步长下只罩住起点，
+    #: 配合下面的局部加密才能看出「按→提」的形状。
+    brush_press_len_mm: float = 8.0
+    #: 收笔回锋长度（毫米）：收笔点沿行笔反方向原路回缩一小段再抬笔
+    #: （DobotCalligraphy 对横画用 0.6mm）。
+    brush_retract_mm: float = 0.6
+    #: 起笔区局部重采样步长（毫米）。默认 15mm 步长下深按只落在 1 个点上，
+    #: 笔迹是粗台阶（V4 局限）；加密到 4mm 才有可分辨的按-提轮廓。
+    #: 只在笔法开启时生效，0 = 不加密。
+    brush_refine_step_mm: float = 4.0
+
     # ---- 反解 ----------------------------------------------------------
     #: 首次反解的种子关节角（腕部大致朝下的构型）。
     seed_joints: Tuple[float, ...] = (68.0, 24.76, 69.88, 175.27, 89.98, -22.0)
@@ -210,6 +238,12 @@ class TraceConfig:
             "wrist": {"unwind": bool(self.wrist_unwind),
                       "limit_deg": float(self.wrist_limit_deg)},
             "accel_pct": int(self.accel_pct),
+            "brush": {"enabled": bool(self.brush_enabled),
+                      "lead_mm": float(self.brush_lead_mm),
+                      "press_mm": float(self.brush_press_mm),
+                      "press_len_mm": float(self.brush_press_len_mm),
+                      "retract_mm": float(self.brush_retract_mm),
+                      "refine_step_mm": float(self.brush_refine_step_mm)},
             "region_width_mm": round(self.region_x[1] - self.region_x[0], 1),
             "region_depth_mm": round(self.region_y[1] - self.region_y[0], 1),
         }
@@ -304,6 +338,28 @@ PARAM_SPECS: Tuple[Dict[str, Any], ...] = (
     {"key": "hand_home_enabled", "label": "执行前摆好手型", "group": "工具与手", "kind": "bool"},
     {"key": "hand_home_pose", "label": "手型", "group": "工具与手", "kind": "choice",
      "choices": ("fist", "open", "pinch", "point")},
+
+    # ---- 毛笔笔法（依据 2026-12-04 验证报告；真机标定前视为未标定）--------
+    {"key": "brush_enabled", "label": "启用毛笔笔法", "group": "毛笔笔法", "kind": "bool",
+     "note": "起笔藏锋（预段）+ 顿笔（z 深按）+ 收笔回锋。默认关闭，打开才生效。"},
+    {"key": "brush_lead_mm", "label": "起笔预段", "unit": "mm", "group": "毛笔笔法",
+     "kind": "num", "min": 0.0, "max": 10.0, "step": 0.5,
+     "note": "落笔点沿行笔反方向外移这么多，落笔后先画到纸面起点。"
+             "稳态滞后 = τ·v，τ 要真机标定；2.0 是 τ=0.1s 假设下的建议值。"},
+    {"key": "brush_press_mm", "label": "起笔深按", "unit": "mm", "group": "毛笔笔法",
+     "kind": "num", "min": 0.0, "max": 5.0, "step": 0.5,
+     "note": "落笔瞬间向下多压这么多再回到纸面（顿笔的 z 表达）。"
+             "V4 实测 2mm 全解安全，不用重复点表达。"},
+    {"key": "brush_press_len_mm", "label": "深按弧长", "unit": "mm", "group": "毛笔笔法",
+     "kind": "num", "min": 0.0, "max": 30.0, "step": 1.0,
+     "note": "从每笔纸面起点算起，这段内深按线性回到纸面。"},
+    {"key": "brush_retract_mm", "label": "收笔回锋", "unit": "mm", "group": "毛笔笔法",
+     "kind": "num", "min": 0.0, "max": 5.0, "step": 0.1,
+     "note": "收笔后原路回缩一小段再抬笔（DobotCalligraphy 横画用 0.6mm）。"},
+    {"key": "brush_refine_step_mm", "label": "起笔区加密", "unit": "mm", "group": "毛笔笔法",
+     "kind": "num", "min": 0.0, "max": 15.0, "step": 1.0,
+     "note": "深按区局部重采样步长；0 = 不加密（15mm 步长下深按只有 1 个点，"
+             "笔迹是粗台阶）。"},
 
     # ---- 反解 ----------------------------------------------------------
     {"key": "ik_iters", "label": "反解迭代", "group": "反解", "kind": "num",
@@ -416,7 +472,7 @@ def _coerce(key: str, value: Any) -> Any:
         return tuple(float(v) for v in value)
     if key in ("canvas_top_is_far", "mirror_x", "mirror_y", "home_enabled",
                "hand_home_enabled", "wrist_unwind", "pen_calibrated",
-               "workarea_quad", "z_is_flange"):
+               "workarea_quad", "z_is_flange", "brush_enabled"):
         return bool(value)
     if key == "hand_home_pose":
         return str(value)
@@ -425,7 +481,9 @@ def _coerce(key: str, value: Any) -> Any:
     if key in ("tool_roll", "tool_pitch", "tool_yaw", "paper_z", "max_step_mm",
                "tip_speed_mm_s", "max_joint_step_deg", "blend_r_mm",
                "approach_lift_mm", "wrist_limit_deg", "corner_deg",
-               "pen_lift_mm", "travel_step_mm"):
+               "pen_lift_mm", "travel_step_mm", "brush_lead_mm",
+               "brush_press_mm", "brush_press_len_mm", "brush_retract_mm",
+               "brush_refine_step_mm"):
         return float(value)
     return value
 
@@ -608,6 +666,15 @@ def _turn_deg(a: Point, b: Point, c: Point) -> float:
     return math.degrees(math.acos(max(-1.0, min(1.0, dot))))
 
 
+def _unit(a: Point, b: Point) -> Point:
+    """a → b 的单位方向向量；两点重合就返回 (0, 0)（调用方自行兜底）。"""
+    dx, dy = b[0] - a[0], b[1] - a[1]
+    n = math.hypot(dx, dy)
+    if n < 1e-9:
+        return (0.0, 0.0)
+    return (dx / n, dy / n)
+
+
 def _snap_corners(out: List[Point], clean: Sequence[Point], cum: Sequence[float],
                   total: float, n: int, step_mm: float,
                   corner_deg: float) -> List[Point]:
@@ -705,6 +772,12 @@ KIND_LIFT = "lift"      # 从上一笔终点竖直抬到高处
 KIND_TRAVEL = "travel"  # 在空中横移到下一笔起点正上方
 KIND_DOWN = "down"      # 从高处竖直落到下一笔起点
 
+#: 毛笔笔法的两个**纸面**类型（开启 :attr:`TraceConfig.brush_enabled` 才会出现）：
+#: 都不参与 ``n_write`` 统计、也永远拿不到圆角——下发层的 ``radius_at`` 只认
+#: ``write``，所以这两个 kind 天然按「站稳再走」处理，service.py 无需改动。
+KIND_LEAD = "lead"      # 起笔预段：第一笔落笔点（纸面起点后方），落笔后画向起点
+KIND_RETRACT = "retract"  # 收笔回锋：收笔点沿行笔反方向的原路回缩段
+
 #: 笔画之间必须「竖直」的那几类点：它们不许带圆角（r>0 / cp>0）。
 #: 一条斜着蹭下去的指令等于笔在下降过程中一边横移，落笔点和笔迹都对不上。
 KIND_AIR = (KIND_LIFT, KIND_TRAVEL, KIND_DOWN)
@@ -717,6 +790,53 @@ def _clean_stroke(stroke: Sequence[Sequence[float]]) -> List[List[float]]:
         if isinstance(p, (list, tuple)) and len(p) >= 2:
             out.append([float(p[0]), float(p[1])])
     return out if len(out) >= 2 else []
+
+
+def _densify_head(paper: List[Point], zone_len: float, step: float) -> List[Point]:
+    """在纸面点串头部（从 paper[0] 起弧长 ``zone_len`` 以内）按 ``step`` 加密。
+
+    为什么要加密：默认 15mm 步长下，起笔深按只落在 1 个采样点上，笔迹是一个
+    粗台阶（V4 验证的局限）；加密到 4mm 才有可分辨的「按 → 提」轮廓。
+
+    只插点、不删点：区内的原始采样点全部保留（等距网格目标点和原有点合并后
+    按弧长排序），所以拐角吸附的结果不会被破坏；所有点都在原折线上，几何形状
+    不变，代价只是该区段变短——下发层的 ``radius_at`` 会按实际段长自动缩小
+    圆角，不会因此回 -1。
+    """
+    if zone_len <= 0 or step <= 0 or len(paper) < 2:
+        return list(paper)
+    cum = [0.0]
+    for i in range(1, len(paper)):
+        cum.append(cum[-1] + math.dist(paper[i - 1], paper[i]))
+    total = cum[-1]
+    zone = min(float(zone_len), total)
+    if zone <= 1e-9:
+        return list(paper)
+
+    # 区内目标弧长：等距网格（含边界）∪ 区内原有点；区界上的原有点也要保留
+    # （吸附过的拐点不能丢），和网格目标去重后按弧长排序。
+    targets = sorted({round(t, 9) for t in
+                      [k * float(step) for k in range(1, int(zone / float(step)) + 2)
+                       if k * float(step) <= zone]
+                      + [c for c in cum if 0.0 < c < zone]})
+    merged: Dict[float, Point] = {}
+    j = 0
+    for t in targets:
+        while j < len(cum) - 2 and cum[j + 1] < t:
+            j += 1
+        seg = cum[j + 1] - cum[j]
+        r = 0.0 if seg <= 1e-12 else (t - cum[j]) / seg
+        a, b = paper[j], paper[j + 1]
+        merged[round(t, 9)] = (a[0] + (b[0] - a[0]) * r, a[1] + (b[1] - a[1]) * r)
+    for i in range(1, len(paper)):
+        if cum[i] >= zone - 1e-9:
+            merged.setdefault(round(cum[i], 9), paper[i])
+    out: List[Point] = [paper[0]]
+    for key in sorted(merged):
+        p = merged[key]
+        if math.dist(p, out[-1]) > 1e-6:      # 去掉合并产生的重合点
+            out.append(p)
+    return out
 
 
 def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
@@ -751,6 +871,29 @@ def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
     z_write = float(cfg.paper_z)
     z_travel = z_write + lifts
 
+    # ---- 毛笔笔法参数（关闭时全部为 0，几何与原版逐点一致）----------------
+    brush_on = bool(getattr(cfg, "brush_enabled", False))
+    lead = float(getattr(cfg, "brush_lead_mm", 0.0) or 0.0) if brush_on else 0.0
+    press = float(getattr(cfg, "brush_press_mm", 0.0) or 0.0) if brush_on else 0.0
+    press_len = float(getattr(cfg, "brush_press_len_mm", 0.0) or 0.0) if brush_on else 0.0
+    retract = float(getattr(cfg, "brush_retract_mm", 0.0) or 0.0) if brush_on else 0.0
+    refine = float(getattr(cfg, "brush_refine_step_mm", 0.0) or 0.0) if brush_on else 0.0
+
+    def z_at(s: float) -> float:
+        """书写点的 z：s 是相对**每笔纸面起点**的弧长（预段为负）。
+
+        顿笔不用重复点表达（resample 会把零长度段静默删掉，下发层还有零长度
+        MovL 风险，见 V2/V4），改用 z 深按：预段与落笔点按到底，深按弧长内
+        线性回到纸面——起笔就是「按下去 → 边走边提」。
+        """
+        if press <= 0.0:
+            return z_write
+        if s <= 0.0:
+            return z_write - press
+        if s < press_len:
+            return z_write - press * (1.0 - s / press_len)
+        return z_write
+
     # ---- 1) 逐笔：画布 → 纸面 → 等弧长重采样 ------------------------------
     # 一笔一笔单独重采样。跨笔重采样会把两笔的间隙当成折线的一部分，笔与笔之间
     # 会在纸面上连出一条线——那是「写字」和「连笔」的区别，不是参数问题。
@@ -765,7 +908,34 @@ def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
         sampled = resample(paper, cfg.max_step_mm, corner_deg=cfg.corner_deg)
         if len(sampled) < 2:
             continue
-        shots.append({"index": idx, "paper": sampled})
+        entry: Dict[str, Any] = {"index": idx, "paper": sampled}
+        if brush_on:
+            # 起笔区局部加密：深按要落在多个点上才有「按→提」的形状（V4 局限）。
+            head = _densify_head(sampled, press_len, refine)
+            entry["paper"] = head
+            # 每点的弧长（相对纸面起点），供深按 z 轮廓取值。
+            cum = [0.0]
+            for i in range(1, len(head)):
+                cum.append(cum[-1] + math.dist(head[i - 1], head[i]))
+            entry["s"] = cum
+            u0 = _unit(head[0], head[1])
+            if u0 == (0.0, 0.0):
+                u0 = (1.0, 0.0)
+            # 起笔预段：落笔点外移到纸面起点后方 lead 处（V2 替代设计——
+            # 「在第一个 write 点前插 lead」对非首笔是语义错位，必须动落笔点）。
+            entry["lead_pt"] = ((head[0][0] - lead * u0[0],
+                                 head[0][1] - lead * u0[1]) if lead > 0 else None)
+            # 收笔回锋：收笔点沿行笔**反方向**原路回缩（DobotCalligraphy 的
+            # 回锋 0.6mm；向前延伸是「出锋」，另一种技法，暂不做）。
+            u1 = _unit(head[-2], head[-1])
+            entry["retract_pt"] = ((head[-1][0] - retract * u1[0],
+                                    head[-1][1] - retract * u1[1])
+                                   if retract > 0 and u1 != (0.0, 0.0) else None)
+        else:
+            entry["s"] = None
+            entry["lead_pt"] = None
+            entry["retract_pt"] = None
+        shots.append(entry)
 
     if not shots:
         return {"ok": False, "error": "至少要两个点才能连成线"}
@@ -780,13 +950,19 @@ def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
         paper = shot["paper"]
         idx = shot["index"]
         first = paper[0]
+        s_arr = shot["s"] or [0.0] * len(paper)
+        lead_pt = shot["lead_pt"]
+        retract_pt = shot["retract_pt"]
+        # 落笔点 = 预段外移点（笔法开）或纸面起点（原版）。s 取负 → 深按到底。
+        touch = lead_pt if lead_pt is not None else first
+        touch_s = -lead if lead_pt is not None else 0.0
         if n > 0:
             tail = pts[-1]
             # 行走路径：横移的几段端点最多隔一个 travel_step，保证离任何凹角都不远
-            dist = math.dist(tail, first)
+            dist = math.dist(tail, touch)
             steps = max(1, int(math.ceil(dist / travel_step - 1e-9))) if travel_step > 0 else 1
-            mid = [(tail[0] + (first[0] - tail[0]) * k / steps,
-                    tail[1] + (first[1] - tail[1]) * k / steps)
+            mid = [(tail[0] + (touch[0] - tail[0]) * k / steps,
+                    tail[1] + (touch[1] - tail[1]) * k / steps)
                    for k in range(1, steps)]
             # 上一笔的终点已经在 (x, y, z_write)：第 0 步就是竖直抬笔
             if lifts > 0:
@@ -795,18 +971,25 @@ def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
             for m in mid:
                 pts.append(m); zs.append(z_travel)
                 kinds.append(KIND_TRAVEL); stroke_of.append(idx)
-            # 最后一小段横移落在起点正上方，然后竖直落笔
-            pts.append(first); zs.append(z_travel)
+            # 最后一小段横移落在落笔点正上方，然后竖直落笔
+            pts.append(touch); zs.append(z_travel)
             kinds.append(KIND_TRAVEL); stroke_of.append(idx)
             if lifts > 0:
-                pts.append(first); zs.append(z_write)
+                pts.append(touch); zs.append(z_at(touch_s))
                 kinds.append(KIND_DOWN); stroke_of.append(idx)
         else:
-            pts.append(first); zs.append(z_write)
+            # 第一笔：预段本身就是计划起点，安全接近段直接落到落笔点。
+            if lead_pt is not None:
+                pts.append(lead_pt); zs.append(z_at(touch_s))
+                kinds.append(KIND_LEAD); stroke_of.append(idx)
+            pts.append(first); zs.append(z_at(0.0))
             kinds.append(KIND_WRITE); stroke_of.append(idx)
-        for p in paper[1:]:
-            pts.append(p); zs.append(z_write)
+        for i in range(1, len(paper)):
+            pts.append(paper[i]); zs.append(z_at(s_arr[i]))
             kinds.append(KIND_WRITE); stroke_of.append(idx)
+        if retract_pt is not None:
+            pts.append(retract_pt); zs.append(z_write)
+            kinds.append(KIND_RETRACT); stroke_of.append(idx)
 
     # ---- 3) 逐点反解（warm start 一路接续，跨笔也不重置）--------------------
     solved = solve_path(pts, cfg, seed=seed, zs=zs)
@@ -822,11 +1005,15 @@ def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
     kept_pts = [pts[i] for i in kept]
 
     n_write = keep_kinds.count(KIND_WRITE)
+    # 纸面上的点（含预段/回锋）之间走过的弧长都算「书写长度」；注意非首笔
+    # 「落笔点 → 第一个 write 点」那段虽然也在纸上画，但落笔点算空中段
+    # （原版就是这样），这里保持原语义，只把回锋并进来。
+    on_paper = (KIND_WRITE, KIND_LEAD, KIND_RETRACT)
     write_len = 0.0
     air_len = 0.0
     for a in range(1, len(kept_pts)):
         seg = math.dist(kept_pts[a - 1], kept_pts[a])
-        if keep_kinds[a] == KIND_WRITE and keep_kinds[a - 1] == KIND_WRITE:
+        if keep_kinds[a] in on_paper and keep_kinds[a - 1] in on_paper:
             write_len += seg
         else:
             air_len += seg
@@ -836,7 +1023,9 @@ def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
     outside = sum(1 for x, y in pts if not (x0 <= x <= x1 and y0 <= y <= y1))
 
     tips = [tip_of_joints(q, cfg) for q in joints]
-    labels = [("%s %d/%d" % ("书写" if k == KIND_WRITE else "抬笔", i + 1, len(joints)))
+    kind_label = {KIND_WRITE: "书写", KIND_LIFT: "抬笔",
+                  KIND_LEAD: "藏锋", KIND_RETRACT: "回锋"}
+    labels = [("%s %d/%d" % (kind_label.get(k, "抬笔"), i + 1, len(joints)))
               for i, k in enumerate(keep_kinds)]
     steps = [{"label": labels[i], "joints": [round(v, 3) for v in q],
               "kind": keep_kinds[i], "stroke": keep_stroke[i], "z": round(keep_z[i], 2)}
@@ -882,6 +1071,10 @@ def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
             "j6_net_deg": solved["j6_net"],
             "max_joint_step_deg": solved["max_step"],
             "outside_region": outside,
+            "brush": {"enabled": brush_on, "lead_mm": lead, "press_mm": press,
+                      "retract_mm": retract,
+                      "n_lead": keep_kinds.count(KIND_LEAD),
+                      "n_retract": keep_kinds.count(KIND_RETRACT)},
         },
         "warnings": warnings,
     }
