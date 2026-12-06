@@ -37,7 +37,14 @@ def find_root(start: Optional[Path] = None) -> Optional[Path]:
     roots += [here, *here.parents]
 
     def is_root(p: Path) -> bool:
-        return (p / "points").is_dir() and (p / "tracks").is_dir()
+        try:
+            return (p / "points").is_dir() and (p / "tracks").is_dir()
+        except OSError:
+            # 个别系统目录（macOS 的 /.resolve 一类）stat 子路径会 EINVAL，
+            # 扫到它不该让整次启动失败：当它不是软件包根目录就是了。
+            # 2026-12-06 在 arm64 原生 Python 3.12 下从「偶发」变「必现」，
+            # 服务起来就 62 连炸——今天正式回流这条 11-27 的修复。
+            return False
 
     for r in roots:
         for cand in (r, r / "LG-603"):
