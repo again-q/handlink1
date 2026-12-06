@@ -1484,8 +1484,8 @@ def scenario_estop_blocks_motion(arm, hand=None, **kw) -> dict:
     缺什么，不假装通过。要么用模拟控制器（handlink.armsim.VirtualDobot，真 29999
     协议 + SafetyState），要么用 tests 里的假对象。
 
-    还没修：service._arm_precheck() 只看 enabled / error / running，不看 safety。
-    所以「急停按下但使能还在」那一档，服务层拦不住 —— 见 hint。
+    2026-12-06 已修：service._arm_precheck() 现在也看 safety
+    （急停 / 防护停止一律拒绝下发），这一档在服务层就能拦住。
     """
     trace: List[Dict[str, Any]] = []
     bench = _Bench(arm, trace)
