@@ -514,6 +514,11 @@ details.adv>summary:hover{color:#fff}
                 <option value="pinch">捏</option><option value="point">食指指</option>
               </select>
             </div>
+            <div class="row">
+              <button class="sm" id="btnHandFist" title="当场让（仿真）手握拳——拳握式握笔，手里出现笔杆">握笔（拳握）</button>
+              <button class="sm" id="btnHandOpen" title="当场张手，笔杆收起">松开</button>
+              <span class="muted" id="handApplyStat"></span>
+            </div>
             <div class="check"><input type="checkbox" id="cbHome"> 执行前回固定高位</div>
             <div class="check"><input type="checkbox" id="cbPadPaper" checked> 显示纸面框</div>
             <div class="kv"><span>可达区</span><b id="padRegion">—</b></div>
@@ -1231,6 +1236,7 @@ async function buildRobot() {
 
 // ---------------------------------------------------------------- 灵巧手
 const fingerChains = [];
+let penHeld = null;               // 手里的笔杆（拳握式握笔可视化，buildHand 里建）
 
 function phalanx(len, r0, r1, mat) {
   const g = new THREE.CylinderGeometry(r1, r0, len, 16);
@@ -1301,6 +1307,25 @@ function buildHand() {
   fingerChains.push({ seg1: t1, j2: tj, j3: null, idx: 4 });
 
   hand.userData.back = back;
+
+  // 笔杆：拳握式握笔的那根竖直圆柱（毛笔握姿可视化）。
+  // 笔轴 = 工具 +Z（写字时竖直朝下），笔尖伸出拳头外指向纸面；
+  // 显隐在 updateHand() 里跟四指卷曲度绑定——握拳 = 手里握着笔，张开 = 收起。
+  // 位置只是目测摆进拳心（仿真手没有接触几何，真值要靠 tune_grasp 标定）。
+  const pen = new THREE.Group();
+  pen.name = "pen";
+  const shaft = mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.150, 20), MAT.white);
+  shaft.rotation.x = Math.PI / 2;          // 轴向 y → z
+  shaft.position.z = 0.075;
+  pen.add(shaft);
+  const tip = mesh(new THREE.ConeGeometry(0.0045, 0.028, 16), MAT.dark);
+  tip.rotation.x = Math.PI / 2;            // 锥尖朝 +z（指向纸面）
+  tip.position.z = 0.164;
+  pen.add(tip);
+  pen.position.set(-0.006, 0, 0.075);      // 略偏向拇指侧，像被拇指压在拳心里
+  pen.visible = false;
+  hand.add(pen);
+  penHeld = pen;
   return hand;
 }
 
@@ -1310,6 +1335,16 @@ function updateHand() {
     f.seg1.rotation.x = 0.12 + c * 0.95;
     f.j2.rotation.x = 0.10 + c * 1.05;
     if (f.j3) f.j3.rotation.x = 0.08 + c * 0.85;
+  }
+  // 拳握 = 握笔：四指（idx 0~3）全都卷过半就亮出笔杆，张手就收起。
+  // 笔尖线（法兰→笔尖）同一规则：手没握拳就不画——否则张开的手掌
+  // 悬空吊着一根笔尖线，看上去像笔浮在半空（真机 home 姿态下就是这样）。
+  if (penHeld) {
+    const curl4 = Math.min(handCurl[0] || 0, handCurl[1] || 0,
+                           handCurl[2] || 0, handCurl[3] || 0);
+    const held = curl4 > 0.55;
+    penHeld.visible = held;
+    if (PAD.penLine) PAD.penLine.visible = held;
   }
 }
 
@@ -4063,6 +4098,23 @@ async function main() {
   pollScene();
   setInterval(pollScene, 400);
   setInterval(pollCamFrame, 450);
+
+  // 当场应用手型（拳握 = 握笔）：发给总线上的手。仿真手直接闭合，
+  // 3D 里拳头收拢、笔杆亮出来（显隐在 updateHand 里跟卷曲度绑死）。
+  // 注意：真手接上来（--bus can）之后这个按钮会动真手，按之前想清楚。
+  const applyHand = async (name) => {
+    const el = $("handApplyStat");
+    try {
+      const j = await (await fetch("/action", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      })).json();
+      if (el) el.textContent = j.ok ? (name === "fist" ? "握拳已下发" : "已下发")
+                                   : (j.error || "失败");
+    } catch (e) { if (el) el.textContent = "服务没连上"; }
+  };
+  if ($("btnHandFist")) $("btnHandFist").onclick = () => applyHand("fist");
+  if ($("btnHandOpen")) $("btnHandOpen").onclick = () => applyHand("open");
 }
 
 async function loadConfig(announce) {
