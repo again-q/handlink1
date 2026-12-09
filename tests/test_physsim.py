@@ -156,9 +156,14 @@ class TestStroke(unittest.TestCase):
         old = env.get("PYTHONPATH")
         env["PYTHONPATH"] = str(root) + ((os.pathsep + old) if old else "")
         env["no_proxy"] = "127.0.0.1,localhost"
+        # 子进程输出强制 UTF-8（2026-12-09 坑：中文 Windows 上不带这个标志的
+        # 子进程按 GBK 写管道，父进程在 UTF-8 模式下解码就炸、stdout 变 None）；
+        # 父进程解码也显式给 utf-8，两边都不再随调用方式漂。
+        env["PYTHONUTF8"] = "1"
         proc = subprocess.run([sys.executable, "-m", "handlink.physsim", "stroke"],
                               cwd=str(root), env=env, capture_output=True,
-                              text=True, timeout=600)
+                              text=True, encoding="utf-8", errors="replace",
+                              timeout=600)
         self.assertEqual(proc.returncode, 0,
                          "CLI 退出码 %d\nstdout:%s\nstderr:%s"
                          % (proc.returncode, proc.stdout[-800:], proc.stderr[-800:]))
@@ -272,6 +277,58 @@ class TestShortStroke(unittest.TestCase):
         self.assertLess(r["slip_mm"], SHORT_STROKE_SLIP_MAX_MM,
                         "100 mm 线滑移 %.2f mm ≥ %.1f mm：短线也夹不住（实测基线 0.90 mm）"
                         % (r["slip_mm"], SHORT_STROKE_SLIP_MAX_MM))
+
+
+@unittest.skipUnless(physsim.AVAILABLE, "需要 mujoco（.tmp/venv-arm64）")
+class TestGrip(unittest.TestCase):
+    """握持测试：夹爪夹住笔杆（圆柱），合爪 → 保持 → 慢加拉力找打滑临界。
+
+    回放一笔回答"写字时夹不夹得住"；这条回答更基础的"竖直夹住一根圆柱，
+    握得多牢"。判定都是量级级的：占位接触参数下不追精确值，但
+    ① 合爪后必须真夹住（夹持力 > 0）；② 保持期不能自己往外爬；
+    ③ 慢拉要么滑出一个合理的临界拉力，要么拉满上限也没滑——两条都行，
+    但"保持期就滑爆"或"夹持力为零"必须红。
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.result = physsim.grip_test()
+
+    def test_grip_holds_the_cylinder(self):
+        r = self.result
+        self.assertTrue(r["ok"], r.get("error"))
+        self.assertGreater(r["grip_force_n"], 0.0,
+                           "合爪后夹持力为零：笔根本没被夹住")
+        self.assertLess(r["slip_hold_mm"], physsim.SLIP_WARN_MM,
+                        "保持期滑移 %.2f mm 已超告警线：没加拉力笔就在往外爬"
+                        % r["slip_hold_mm"])
+
+    def test_pull_reports_a_slip_threshold_or_full_hold(self):
+        r = self.result
+        self.assertGreater(r["max_held_pull_n"], 0.0, "连一点拉力都扛不住")
+        # 两条合法出口：滑出临界（1~pull_max 之间），或拉满也没滑。
+        if r["slip_at_pull_n"] is None:
+            self.assertAlmostEqual(r["max_held_pull_n"], r["pull_max_n"], places=2)
+        else:
+            self.assertGreater(r["slip_at_pull_n"], 0.0)
+            self.assertLessEqual(r["slip_at_pull_n"], r["pull_max_n"] + 1e-9)
+
+    def test_cli_grip_exit_code_zero(self):
+        root = pathlib.Path(__file__).resolve().parent.parent
+        env = dict(os.environ)
+        old = env.get("PYTHONPATH")
+        env["PYTHONPATH"] = str(root) + ((os.pathsep + old) if old else "")
+        env["no_proxy"] = "127.0.0.1,localhost"
+        env["PYTHONUTF8"] = "1"               # 同 test_cli_exit_code_zero 的 GBK 坑
+        proc = subprocess.run([sys.executable, "-m", "handlink.physsim", "grip"],
+                              cwd=str(root), env=env, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace",
+                              timeout=600)
+        self.assertEqual(proc.returncode, 0,
+                         "CLI 退出码 %d\nstdout:%s\nstderr:%s"
+                         % (proc.returncode, proc.stdout[-800:], proc.stderr[-800:]))
+        self.assertIn("握持测试", proc.stdout)
+        self.assertIn("N", proc.stdout)
 
 
 if __name__ == "__main__":

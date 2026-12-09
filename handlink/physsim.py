@@ -703,6 +703,130 @@ def replay_stroke(cfg: Any = None, strokes: Any = None,
     }
 
 
+# ---------------------------------------------------------------- 握持测试
+def grip_test(pull_max_n: float = 12.0, n_pull_steps: int = 2400) -> Dict[str, Any]:
+    """夹爪**握住笔杆（圆柱）**的握持测试：合爪 → 保持 → 逐渐向下拉。
+
+    回放一笔回答的是"写字时夹不夹得住"；这条回答的是更基础的
+    "夹爪夹住一根竖直圆柱，到底握得多牢"：
+
+    1. 臂摆到默认笔画起点（和回放同一位姿，笔竖直朝下）；
+    2. 夹爪合拢夹住笔杆（与 ``replay_stroke`` 同一套两段式合拢）；
+    3. 保持一段，量夹持力和保持期滑移；
+    4. 对笔杆逐渐施加**沿笔轴向下的拉力**（模拟笔的重力/拖拽负载），
+       从 0 线性加到 ``pull_max_n``，看拉到多少牛笔相对法兰的滑移
+       越过告警线（``SLIP_WARN_MM``）——那就是"握不住了"的临界。
+
+    拉力通过 ``xfrc_applied`` 加在笔杆刚体上（世界系 -z）。臂的伺服会一起
+    抗拉，但滑移量的是**笔相对法兰**的位姿漂移，臂的整体下沉会抵消掉，
+    剩下的就是夹持打滑本身。
+
+    :param pull_max_n: 拉力上限（N）。2F85 标称夹持约 35 N、指面夹持力
+        实测 14.6 N（未标定），12 N 的拉链已经够分辨"夹得住/夹不住"。
+    :param n_pull_steps: 加力分多少步。2400 步 × 1 ms = 2.4 s 的慢拉，
+        不是冲击。
+
+    返回 dict::
+
+        {"ok", "grip_force_n", "grip_peak_n", "slip_hold_mm",
+         "pull_max_n", "max_held_pull_n", "slip_at_pull_n", "warnings", ...}
+        ``slip_at_pull_n`` 为 None = 拉满 ``pull_max_n`` 也没滑过告警线。
+    """
+    empty: Dict[str, Any] = {
+        "ok": False, "grip_force_n": 0.0, "grip_peak_n": 0.0,
+        "slip_hold_mm": 0.0, "pull_max_n": 0.0, "max_held_pull_n": 0.0,
+        "slip_at_pull_n": None, "warnings": [], "error": "",
+        "grip_gap_open_mm": 0.0, "n_sim_steps": 0,
+    }
+    if not AVAILABLE:
+        empty["error"] = "没有 mujoco，物理仿真不可用（见模块顶部安装指引）"
+        empty["warnings"] = [empty["error"]]
+        return empty
+
+    from . import trace2d                 # 懒 import：没 mujoco 时连它也碰不到
+
+    warnings: List[str] = [
+        "占位：2F85 指 primitive、摩擦与伺服 kp 全部未标定（见模块顶部常数表）",
+        "手是 2F85 两指夹爪占位，不是 LG-603 五指手——握持结论的分量受此限制",
+    ]
+
+    config = replace(trace2d.DEFAULT, workarea_quad=False)
+    plan = trace2d.trace_strokes_to_joints(
+        [[list(map(float, p)) for p in DEFAULT_STROKE_UV]], cfg=config)
+    if not plan.get("ok"):
+        empty["error"] = "trace2d 规划失败：%s" % plan.get("error", "未知")
+        empty["warnings"] = warnings + [empty["error"]]
+        return empty
+
+    bundle = _load_model(plan["steps"][0]["joints"])
+    model, data = bundle["model"], bundle["data"]
+    geo = bundle["geometry"]
+    pen_bid = bundle["ids"]["pen_body"]
+
+    # ---- 1) 合爪夹住笔杆（与 replay_stroke 相同的两段式）
+    grip_peak = 0.0
+    for k in range(STEPS_CLOSE):
+        frac = (k + 1) / float(STEPS_CLOSE)
+        _set_gripper_ctrl(model, data, geo["angle_open_rad"]
+                          + (GRIP_CLOSE_RAD - geo["angle_open_rad"]) * frac)
+        mujoco.mj_step(model, data)
+        grip_peak = max(grip_peak, _contact_forces(bundle)[1])
+    for _ in range(STEPS_HOLD):
+        mujoco.mj_step(model, data)
+    grip_hold = _contact_forces(bundle)[1]
+    if grip_hold <= 1e-9:
+        warnings.append("合爪后没有碰到笔杆：笔一开始就不在指垫之间，后面全不作数")
+
+    ref_pos, _ = _pen_in_flange(bundle)
+    hold_slip = 0.0
+    for _ in range(STEPS_HOLD):
+        mujoco.mj_step(model, data)
+        pos, _ = _pen_in_flange(bundle)
+        hold_slip = max(hold_slip, float((((pos - ref_pos) ** 2).sum()) ** 0.5) * 1000.0)
+    ref_pos, _ = _pen_in_flange(bundle)   # 拉力段的参考以保持期末为准
+
+    # ---- 2) 慢加拉力，找打滑临界
+    per_step = float(pull_max_n) / max(1, int(n_pull_steps))
+    max_held = 0.0
+    slip_at: Optional[float] = None
+    final_slip = 0.0
+    for k in range(int(n_pull_steps)):
+        data.xfrc_applied[pen_bid, :] = 0.0
+        data.xfrc_applied[pen_bid, 2] = -per_step * (k + 1)   # 世界系 -z，沿笔轴向下
+        mujoco.mj_step(model, data)
+        pos, _ = _pen_in_flange(bundle)
+        drift = float((((pos - ref_pos) ** 2).sum()) ** 0.5) * 1000.0
+        final_slip = max(final_slip, drift)
+        if slip_at is None:
+            if drift > SLIP_WARN_MM:
+                slip_at = per_step * (k + 1)
+            else:
+                max_held = per_step * (k + 1)
+    data.xfrc_applied[pen_bid, :] = 0.0    # 收尾：把外力清掉，别污染下一次建模
+
+    if slip_at is None:
+        warnings.append("拉满 %.1f N 也没滑过 %.1f mm：这条链路里夹持不是短板"
+                        % (float(pull_max_n), SLIP_WARN_MM))
+    if hold_slip > SLIP_WARN_MM:
+        warnings.append("保持期滑移 %.2f mm 就超了告警线：还没加拉力笔就在往外爬"
+                        % hold_slip)
+
+    return {
+        "ok": True,
+        "grip_force_n": round(grip_hold, 3),
+        "grip_peak_n": round(grip_peak, 3),
+        "slip_hold_mm": round(hold_slip, 3),
+        "pull_max_n": round(float(pull_max_n), 3),
+        "max_held_pull_n": round(max_held, 3),
+        "slip_at_pull_n": (None if slip_at is None else round(slip_at, 3)),
+        "slip_final_mm": round(final_slip, 3),
+        "warnings": warnings,
+        "error": "",
+        "grip_gap_open_mm": round(1000.0 * geo["gap_open_m"], 3),
+        "n_sim_steps": STEPS_CLOSE + 2 * STEPS_HOLD + int(n_pull_steps),
+    }
+
+
 # ---------------------------------------------------------------- CLI
 INSTALL_HINT = (
     "装物理引擎：uv python install 3.12 → uv venv → "
@@ -721,17 +845,50 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     command = args[0] if args else "stroke"
     if command in ("-h", "--help", "help"):
         print(__doc__.split("\n")[0])
-        print("用法: python -m handlink.physsim stroke [--json]")
+        print("用法: python -m handlink.physsim stroke [--brush] [--json]")
+        print("      python -m handlink.physsim grip [--json]")
+        print("  stroke   回放一笔，量峰值接触力/稳态拖笔力/滑移")
+        print("  --brush  开毛笔笔法（起笔藏锋预段 + 顿笔 z 深按 + 收笔回锋）")
+        print("  grip     握持测试：夹爪夹住笔杆（圆柱），合爪→保持→慢加拉力找打滑临界")
         return 0
-    if command != "stroke":
-        print("不认识的子命令 %r；只支持 stroke" % command, file=sys.stderr)
+    if command not in ("stroke", "grip"):
+        print("不认识的子命令 %r；只支持 stroke / grip" % command, file=sys.stderr)
         return 2
 
     if not AVAILABLE:
         print(INSTALL_HINT)
         return 2
 
-    result = replay_stroke()
+    if command == "grip":
+        result = grip_test()
+        if not result.get("ok"):
+            print("握持测试失败：%s" % result.get("error", "未知"), file=sys.stderr)
+            for note in result.get("warnings") or []:
+                print("  · %s" % note, file=sys.stderr)
+            return 1
+        if "--json" in args:
+            print(json.dumps(result, ensure_ascii=False, indent=1))
+            return 0
+        print("握持测试：合爪夹住笔杆（圆柱），仿真 %d 步" % result["n_sim_steps"])
+        print("夹持力 %.2f N（合拢峰值 %.2f N），保持期滑移 %.2f mm"
+              % (result["grip_force_n"], result["grip_peak_n"], result["slip_hold_mm"]))
+        if result["slip_at_pull_n"] is None:
+            print("慢拉：拉满 %.1f N 没滑过 %.1f mm 告警线（最大无滑拉力 %.1f N）"
+                  % (result["pull_max_n"], SLIP_WARN_MM, result["max_held_pull_n"]))
+        else:
+            print("慢拉：拉到 %.2f N 笔开始滑（告警线 %.1f mm，此前最大无滑拉力 %.2f N）"
+                  % (result["slip_at_pull_n"], SLIP_WARN_MM, result["max_held_pull_n"]))
+        for note in result.get("warnings") or []:
+            print("  · %s" % note)
+        return 0
+
+    cfg = None
+    if "--brush" in args:
+        from dataclasses import replace as _replace
+        from . import trace2d as _trace2d
+
+        cfg = _replace(_trace2d.DEFAULT, brush_enabled=True)
+    result = replay_stroke(cfg=cfg)
     if not result.get("ok"):
         print("回放失败：%s" % result.get("error", "未知"), file=sys.stderr)
         for note in result.get("warnings") or []:
@@ -742,8 +899,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(json.dumps(result, ensure_ascii=False, indent=1))
         return 0
 
-    print("回放：%.0f mm 的线，%d 个航点，仿真 %d 步"
-          % (result["stroke_length_mm"], result["n_waypoints"], result["n_sim_steps"]))
+    print("回放：%s，%.0f mm 的线，%d 个航点，仿真 %d 步"
+          % ("毛笔笔法开" if cfg is not None else "无笔法（基准）",
+             result["stroke_length_mm"], result["n_waypoints"], result["n_sim_steps"]))
     print("峰值接触力 / 稳态拖笔力 / 滑移: %.2f N / %.2f N / %.2f mm"
           % (result["peak_contact_n"], result["steady_force_n"], result["slip_mm"]))
     print("（笔尖到法兰 %.1f mm，纸面 z=%.1f mm，夹持力 %.1f N，笔杆转 %.1f°）"
