@@ -1296,20 +1296,30 @@ class App:
 
     def arm_home(self, apply: bool = False, pose_name: Optional[str] = None,
                  force: bool = False, timeout: float = 20.0) -> Dict[str, Any]:
-        """归位：机械臂抬到高位 + 灵巧手摆回设定姿态。
+        """归位：机械臂抬到高位。**不动灵巧手**（除非显式给 pose_name）。
+
+        2026-12-09 改：以前归位顺手把手也摆回预设姿态——现场 tune_grasp
+        调好的握姿一下就被冲掉了（用户实测撞上）。手里那支笔是握好的，
+        归位就只归臂；要连手一起摆走 ``arm_reset``，或显式传 ``pose_name``
+        （老调用方兼容，测试也这么用）。
 
         会先算一条不撞的路径（必要的话先垂直抬起再回高位），
         并且允许手腕**反向解缠**——累计扭转超限时拒绝下发只会把臂卡住。
         """
         cfg = trace2d.config_from_env()
         home = [float(v) for v in cfg.home_joints]
-        hand = self.hand_home(pose_name or cfg.hand_home_pose)
-        out: Dict[str, Any] = {"ok": bool(hand.get("ok")),
+        if pose_name:
+            hand = self.hand_home(pose_name)
+            if not hand.get("ok"):
+                return {"ok": False, "moved": False, "hand": hand,
+                        "arm_joints": [round(v, 3) for v in home],
+                        "error": "手部归位失败：" + str(hand.get("error") or "")}
+        else:
+            hand = {"ok": True, "skipped": True, "pose": None,
+                    "note": "没要手型，手保持现状（调好的握姿不动）"}
+        out: Dict[str, Any] = {"ok": True,
                                "arm_joints": [round(v, 3) for v in home],
                                "hand": hand, "moved": False}
-        if not hand.get("ok"):
-            out["error"] = "手部归位失败：" + str(hand.get("error") or "")
-            return out
         self._arm_stop.clear()
         current = self._arm_now()
         plan = self.home_stages(current, cfg)
@@ -2132,6 +2142,15 @@ class Handler(BaseHTTPRequestHandler):
                     "problems": active.get("problems") or [],
                     "live": bool(app._arm_live()),
                     "dragging": bool(app._arm_dragging)}
+            # 教角时的实时「笔杆正不正」标记：真机在线就量当前法兰姿态的
+            # 竖直偏差，网页上绿了才能记角（闸门在 /teach/corner 那边执行）。
+            if app._arm_live():
+                try:
+                    now = App._flange_pose([float(v) for v in app._arm_now()])
+                    body["tilt_now_deg"] = round(teach_mod.upright_deviation_deg(now), 2)
+                    body["tilt_tol_deg"] = teach_mod.TILT_TOL_DEG
+                except (TypeError, ValueError, IndexError):
+                    pass
             return self._send(200, body)
         if path == "/pen/state":
             # 笔模型 + 手势种子 + 当前笔尖高度（真机在线时是真值，否则是模型）
@@ -2553,6 +2572,14 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"ok": False, "error": "pose 里有非数字"})
                 if len(pose) != 6:
                     return self._send(400, {"ok": False, "error": "pose 需要 6 个数"})
+            # 竖直闸门（2026-12-09 加）：教角那一刻就看笔杆竖不竖，
+            # 歪的超容差直接拒——歪 rpy 进了 tool_rpy，字就跟着歪。
+            tilt_err = teach_mod.upright_reject(pose)
+            if tilt_err:
+                return self._send(422, {
+                    "ok": False, "error": tilt_err, "stage": "upright",
+                    "tilt_deg": round(teach_mod.upright_deviation_deg(pose), 2),
+                    "tol_deg": teach_mod.TILT_TOL_DEG})
             # **同时**记关节角。上位机 30004 里 QActual 和 Pose 是一起给的，
             # 只记位姿就丢掉了「掰到那儿时是哪一支解」——规划时反解会乱跳。
             joints_now = [round(float(v), 3) for v in app._arm_now()]
@@ -2622,8 +2649,17 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(422, {"ok": False,
                                         "error": "真机不在线：写字高度要用真机拖动示教来定"})
             pose = App._flange_pose([float(v) for v in app._arm_now()])
+            # 竖直闸门：写字高度和教角是同一个前提（笔杆竖直，偏移才是常数）
+            tilt_err = teach_mod.upright_reject(pose)
+            if tilt_err:
+                return self._send(422, {
+                    "ok": False, "error": tilt_err, "stage": "upright",
+                    "tilt_deg": round(teach_mod.upright_deviation_deg(pose), 2),
+                    "tol_deg": teach_mod.TILT_TOL_DEG})
             z = float(pose[2])
-            out: Dict[str, Any] = {"ok": True, "flange_z": round(z, 2), "live": True}
+            out: Dict[str, Any] = {"ok": True, "flange_z": round(z, 2),
+                                   "tilt_deg": round(teach_mod.upright_deviation_deg(pose), 2),
+                                   "live": True}
             area = teach_mod.load()
             if len(area.corners) == 4:
                 area.flange_z = z
@@ -2631,7 +2667,7 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     cfg = trace2d.save_config(teach_mod.config_for(area))
                     out["applied"] = bool(teach_mod.is_active(area, cfg).get("active"))
-                except (OSError, TypeError, ValueError) as exc:
+                except Exception as exc:   # 高度已落盘，别让收尾异常变 500（2026-12-09 炸过一次）
                     out["applied"] = False
                     out["error"] = "高度读到了，但参数没写进去：%s" % exc
             else:

@@ -149,7 +149,10 @@ class TraceConfig:
     #: 灵巧手也归位到某个预设姿态（见 handlink/poses.py 的 POSES）。
     #: 手是夹着笔的，**整段书写过程中必须保持不变**，否则笔会被带偏，
     #: 指尖偏移也就对不上了。所以只在这里定一次，执行中不再动它。
-    hand_home_enabled: bool = True
+    #: **默认关闭**（2026-12-09 改）：现场握笔是 tune_grasp 调出来的角度，
+    #: 不是预设姿态——执行前再摆一遍 fist 会把调好的握姿冲掉（用户实测撞上）。
+    #: 笔先握好再写字；要系统代摆就在参数里显式打开这个开关。
+    hand_home_enabled: bool = False
     hand_home_pose: str = "fist"
 
     #: 用握笔标定出来的笔尖代替手填的 tip_offset（见 handlink/pengrip.py）。

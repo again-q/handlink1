@@ -214,7 +214,13 @@ class TestTraceHoming(unittest.TestCase):
         self.assertEqual(FakeRobot.calls, [])
 
     def test_hand_homes_with_arm(self):
-        """手要摆到设定姿态，而且是在抬臂之后、落到起点之前。"""
+        """手要摆到设定姿态，而且是在抬臂之后、落到起点之前。
+
+        2026-12-09 起默认改为「不动手」（现场调好的握姿不能被顺手冲掉），
+        这条测的是**显式打开** hand_home_enabled 时的行为。
+        """
+        import dataclasses
+        cfg = dataclasses.replace(self.cfg, hand_home_enabled=True)
         seen = []
         orig = self.app.hand_home
 
@@ -226,7 +232,7 @@ class TestTraceHoming(unittest.TestCase):
         for p in patches:
             p.start()
         try:
-            out = self.app.arm_trace(self.pts, cfg=self.cfg, apply=True)
+            out = self.app.arm_trace(self.pts, cfg=cfg, apply=True)
         finally:
             for p in patches:
                 p.stop()
@@ -246,6 +252,22 @@ class TestTraceHoming(unittest.TestCase):
             p.start()
         try:
             out = self.app.arm_trace(self.pts, cfg=cfg, apply=True)
+        finally:
+            for p in patches:
+                p.stop()
+        self.assertTrue(out["ok"], out)
+        self.assertNotIn("hand_home", out)
+
+    def test_hand_home_defaults_off(self):
+        """默认不动手（2026-12-09 改）：现场调好的握姿不能被规划顺手重摆。
+
+        默认 cfg 就该是关的——笔先握好，写字全程手由用户自己管。
+        """
+        patches = self._patches()
+        for p in patches:
+            p.start()
+        try:
+            out = self.app.arm_trace(self.pts, cfg=self.cfg, apply=True)
         finally:
             for p in patches:
                 p.stop()
@@ -465,6 +487,15 @@ class TestArmHome(unittest.TestCase):
         self.assertEqual(FakeRobot.calls, [])
         self.assertEqual(out["hand"]["pose"], "fist")
         self.assertEqual(out["arm_joints"], [round(v, 3) for v in trace2d.DEFAULT.home_joints])
+
+    def test_home_keeps_hand_state(self):
+        """归位默认不动手（2026-12-09 改）：调好的握姿不能被归位冲掉。"""
+        out = self.app.arm_home(apply=False)
+        self.assertTrue(out["ok"], out)
+        self.assertTrue(out["hand"]["skipped"])
+        self.assertIsNone(out["hand"]["pose"])
+        self.assertEqual(self.app.bus.pose(), bus.SimBus().pose(),
+                         "手一条指令都没该收到")
 
     def test_bad_pose_rejected(self):
         out = self.app.arm_home(apply=False, pose_name="no-such-pose")

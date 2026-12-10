@@ -507,6 +507,30 @@ def _rpy_matrix(roll: float, pitch: float, yaw: float):
                              math.radians(yaw))
 
 
+def upright_deviation_deg(pose: Sequence[float]) -> float:
+    """法兰姿态的**笔杆竖直偏差**（度）：工具 Z 轴与「竖直向下」的夹角。
+
+    直写的整套前提（笔尖-法兰是常数偏移、四角法兰 z 必须相等）都建立在
+    笔杆竖直上——拳握式握笔时笔轴 ∥ 工具 +Z，所以工具 +Z 朝下 = 笔杆竖直。
+    pose 是 [x,y,z,rx,ry,rz]（度），与 30004 / 拖动示教读到的法兰位姿同一套。
+
+    2026-12-09 实测教训：教角时不看姿态，四个角差出 94.7°，歪的 rpy 直接
+    进了 tool_rpy 参数——写出来的字跟着歪。所以标定入口要用这个量做闸门。
+    """
+    R = _rpy_matrix(float(pose[3]), float(pose[4]), float(pose[5]))
+    return math.degrees(math.acos(max(-1.0, min(1.0, -R[2][2]))))
+
+
+def upright_reject(pose: Sequence[float],
+                   tol_deg: float = TILT_TOL_DEG) -> Optional[str]:
+    """竖直闸门：偏差在容差内回 None，超了回一句人话错误（带实测偏差）。"""
+    dev = upright_deviation_deg(pose)
+    if dev > float(tol_deg):
+        return ("笔杆偏了 %.1f°（容差 %.1f°）：拳握式的手要正、笔杆竖直朝下，"
+                "把腕掰正了再标定" % (dev, float(tol_deg)))
+    return None
+
+
 def reachability(corners: Sequence[Sequence[float]],
                  rpy: Sequence[float] = (180.0, 0.0, 0.0),
                  seed: Optional[Sequence[float]] = None,

@@ -296,3 +296,50 @@ class TestSeedSanity(unittest.TestCase):
         o = teach.solve_two(poses, aspect=1.4, joints=[j0, j0])
         for a, b in zip(o["seed_joints"], j0):
             self.assertAlmostEqual(a, b, places=2)
+
+
+class TestUprightGate(unittest.TestCase):
+    """教角入口的竖直闸门（2026-12-09 加）：拳握的手要正才能标定。
+
+    2026-12-09 真机实测教训：教角时不看姿态，四个角差出 94.7° 照样收，
+    歪的 rpy 均值直接进了 tool_rpy 参数——写出来的字跟着歪。
+    闸门挡在**记角那一刻**（/teach/corner、/teach/height），不许歪着存。
+    """
+
+    def test_tool_down_is_zero_deviation(self):
+        self.assertAlmostEqual(
+            teach.upright_deviation_deg([0.0, 0.0, 0.0, 180.0, 0.0, 0.0]),
+            0.0, places=6)
+
+    def test_tool_up_is_full_deviation(self):
+        self.assertAlmostEqual(
+            teach.upright_deviation_deg([0.0, 0.0, 0.0, 0.0, 0.0, 0.0]),
+            180.0, places=6)
+
+    def test_deviation_scales_with_pitch(self):
+        self.assertAlmostEqual(
+            teach.upright_deviation_deg([0.0, 0.0, 0.0, 180.0, 10.0, 0.0]),
+            10.0, places=6)
+
+    def test_gate_passes_upright_and_rejects_tilted(self):
+        self.assertIsNone(teach.upright_reject([0.0, 0.0, 0.0, 180.0, 3.0, 0.0]))
+        err = teach.upright_reject([0.0, 0.0, 0.0, 180.0, 30.0, 0.0])
+        self.assertIn("笔杆偏了", err)
+        self.assertIn("30.0°", err)
+        self.assertIn("掰正", err)
+
+    def test_gate_tolerates_yaw_only(self):
+        """绕竖直轴的自转（yaw）不影响正不正；roll 不是自由的。
+
+        rpy 按仓库约定 R = Rz(yaw)·Ry(pitch)·Rx(roll)：roll 偏离 180° 时
+        工具轴在 y-z 平面里真的会歪（tilt = acos(−cos pitch·cos roll)），
+        所以 (200,0,0) 偏 20° 该被拒；(180,2,-300) 只歪 2° 该放行。
+        2026-12-10 修正：最初这条把 roll 也当自由自转，是测试错不是代码错。
+        """
+        self.assertAlmostEqual(
+            teach.upright_deviation_deg([0.0, 0.0, 0.0, 180.0, 0.0, 146.7]),
+            0.0, places=6)
+        self.assertIsNone(teach.upright_reject([0.0, 0.0, 0.0, 180.0, 2.0, -300.0]))
+        self.assertAlmostEqual(
+            teach.upright_deviation_deg([0.0, 0.0, 0.0, 200.0, 0.0, 0.0]),
+            20.0, places=6)

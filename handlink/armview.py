@@ -380,6 +380,7 @@ details.adv>summary:hover{color:#fff}
                   <button id="btnTeachSolve" class="sm" title="两个角记完会自动解；这里手动重解">重新求解</button>
                 </div>
                 <div id="teachSeq" class="muted" style="font-size:11px">—</div>
+                <div id="teachTilt" class="muted" style="font-size:11px">—</div>
                 <div id="teachMsg" class="muted" style="font-size:11px;line-height:1.5"></div>
               </div>
             </div>
@@ -2641,6 +2642,21 @@ function teachRender(j) {
     seq.push((i < TEACH.poses ? "✓ " : (i === TEACH.poses ? "▶ " : "· ")) + TEACH_LABEL[k]);
   }
   if ($("teachSeq")) $("teachSeq").textContent = seq.join("   ");
+  // 实时「笔杆正不正」标记：绿了才能记角（服务端闸门在 /teach/corner 执行）。
+  // 拳握的手要正、笔杆竖直朝下——歪的超容差服务端会直接拒，不用等报错才纠正。
+  const tiltEl = $("teachTilt");
+  if (tiltEl) {
+    if (typeof j.tilt_now_deg === "number") {
+      const tol = (typeof j.tilt_tol_deg === "number") ? j.tilt_tol_deg : 5;
+      const ok = j.tilt_now_deg <= tol;
+      tiltEl.textContent = "笔杆竖直偏差 " + j.tilt_now_deg.toFixed(1) + "°（容差 "
+        + tol + "°）" + (ok ? " · 正，可以记角" : " · 歪了，掰正再记角");
+      tiltEl.style.color = ok ? "#86efac" : "#fca5a5";
+    } else {
+      tiltEl.textContent = "—";
+      tiltEl.style.color = "";
+    }
+  }
   if ($("btnTeachDrag")) {
     $("btnTeachDrag").textContent = TEACH.dragging ? "退出拖动（保持姿态）" : "进入拖动";
     $("btnTeachDrag").style.color = TEACH.dragging ? "#86efac" : "";
