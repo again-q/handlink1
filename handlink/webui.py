@@ -4,109 +4,167 @@
 播放动作、录制并出分析。它直接反映总线的真实状态——只是当前总线是仿真手。
 """
 
+# These four standalone pages share a small task shell, not device state.
+_TASKS = (
+    ("/sim", "开始练习"), ("/demo", "灵巧手"), ("/arm3d", "机械臂"),
+    ("/camera", "摄像头"), ("/vision", "视觉标定"), ("/plan", "上手指南"),
+)
+
+
+def task_nav(current):
+    links = []
+    for path, label in _TASKS:
+        active = ' aria-current="page"' if path == current else ''
+        links.append(f'<a href="{path}"{active}>{label}</a>')
+    return ('<a class="skip" href="#main">跳到主要内容</a>'
+            '<nav class="task-nav" aria-label="工作台任务">' + ''.join(links) + '</nav>')
+
+
+TASK_CSS = r"""
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--txt);font:16px/1.6 system-ui,"Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+  [hidden]{display:none!important}
+  .skip{position:absolute;left:12px;top:12px;z-index:5;padding:8px 12px;background:var(--panel);transform:translateY(-180%)}
+  .skip:focus{transform:none}
+  :focus-visible{outline:3px solid #fcd34d;outline-offset:3px}
+  .task-nav{display:flex;flex-wrap:wrap;gap:4px 8px;padding:8px max(12px,calc((100% - 1260px)/2));border-bottom:1px solid var(--line);background:#0e1526}
+  .task-nav a,.button-link{display:inline-flex;align-items:center;min-height:44px;padding:5px 11px;border-radius:8px}
+  .task-nav a[aria-current=page]{background:#233758;color:#fff;text-decoration:none;font-weight:700}
+  .button-link{border:1px solid #7181a6}
+  header{max-width:1300px;margin:auto;padding:18px clamp(12px,3vw,22px) 4px}
+  header h1{font-size:clamp(24px,4vw,34px);line-height:1.2;margin:0 0 6px}
+  header p,.card p{margin:0 0 12px}
+  .wrap{padding:clamp(12px,3vw,22px);max-width:1300px;margin:0 auto;gap:16px}
+  .col{display:flex;flex-direction:column;gap:16px;min-width:0}
+  .card{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:clamp(12px,2vw,20px);scroll-margin-top:12px}
+  .card h2{font-size:20px;line-height:1.35;margin:0 0 10px;color:var(--txt)}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:0 0 10px}
+  .row:last-child{margin-bottom:0}
+  button,select,input{font:inherit;color:var(--txt);max-width:100%}
+  button,select,input:not([type=checkbox],[type=range]){min-height:44px;border:1px solid #7181a6;border-radius:8px;padding:6px 10px}
+  button{cursor:pointer;background:#1b2844}
+  button:hover{border-color:var(--accent);color:#fff}
+  button.primary{background:#1d4ed8;border-color:#93c5fd}
+  button.danger{background:#7f1d1d;border-color:#fca5a5}
+  button:disabled{opacity:.55;cursor:not-allowed}
+  select,input:not([type=checkbox],[type=range]){background:#0e1526}
+  select{min-width:0}
+  a{color:#9dccff;text-underline-offset:.16em}
+  summary{cursor:pointer;min-height:44px;padding:9px 0;font-weight:650}
+  details[open]>summary{margin-bottom:8px}
+  .muted,.badge{color:var(--dim);font-size:14px}
+  .badge{display:inline-block;padding:3px 9px;border-radius:99px;border:1px solid var(--line)}
+  .scroll{max-width:100%;overflow:auto;padding:4px}
+  #log{overflow-wrap:anywhere}
+  @media(max-width:840px){.wrap{grid-template-columns:minmax(0,1fr)}}
+"""
+
 HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>handlink 演示 · 灵巧手</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>灵巧手工作台 · handlink</title>
 <style>
-  :root{--bg:#0b1020;--panel:#141c33;--line:#24304f;--txt:#e6ecff;--dim:#8d9bbd;
+""" + TASK_CSS + r"""
+  :root{--bg:#0b1020;--panel:#141c33;--line:#24304f;--txt:#e6ecff;--dim:#aebcda;
         --ok:#4ade80;--warn:#fbbf24;--err:#f87171;--accent:#60a5fa}
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
-  header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line)}
-  header h1{font-size:16px;margin:0;font-weight:600}
-  .badge{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
   .badge.sim{border-color:#7c5cff33;color:#c4b5fd;background:#7c5cff1a}
   .badge.ok{border-color:#4ade8040;color:#86efac;background:#4ade801a}
   .badge.bad{border-color:#f8717140;color:#fca5a5;background:#f871711a}
-  .wrap{display:grid;grid-template-columns:minmax(320px,1fr) 460px;gap:18px;padding:18px;max-width:1100px;margin:0 auto}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
-  .card h2{font-size:13px;margin:0 0 10px;color:var(--dim);font-weight:600;letter-spacing:.04em}
-  .row{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px}
-  button{cursor:pointer;border:1px solid var(--line);background:#1b2440;color:var(--txt);
-         padding:7px 12px;border-radius:9px;font-size:13px}
-  button:hover{border-color:var(--accent);color:#fff}
-  button.primary{background:#1d4ed8;border-color:#2563eb}
-  button.danger{background:#7f1d1d;border-color:#b91c1c}
-  button:disabled{opacity:.45;cursor:not-allowed}
-  table{width:100%;border-collapse:collapse;font-size:13px}
+  .wrap{display:grid;grid-template-columns:minmax(0,1fr)}
+  .feedback>div{min-width:0}
+  .feedback{display:grid;grid-template-columns:minmax(0,240px) minmax(0,1fr);gap:12px;align-items:center}
+  .workflows{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:16px}
+  .action-deck{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:12px;align-items:start}
+  #aiText{width:100%;margin-bottom:10px}
+  #stats table{min-width:420px}
+  @media(max-width:680px){.feedback,.workflows,.action-deck{grid-template-columns:minmax(0,1fr)}}
+  table{width:100%;border-collapse:collapse;font-size:14px}
   th,td{text-align:right;padding:5px 6px;border-bottom:1px solid #1d2743}
   th:first-child,td:first-child{text-align:left}
   th{color:var(--dim);font-weight:500}
-  .bar{height:6px;background:#1d2743;border-radius:99px;overflow:hidden;min-width:56px}
+  .bar{height:6px;background:#1d2743;border-radius:99px;overflow:hidden;min-width:30px}
   .bar>i{display:block;height:100%;background:linear-gradient(90deg,#60a5fa,#a78bfa)}
-  input[type=range]{width:110px;accent-color:#60a5fa;vertical-align:middle}
+  input[type=range]{width:100%;min-width:60px;accent-color:#60a5fa;vertical-align:middle}
   #log{height:132px;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;color:#9fb0d0;white-space:pre-wrap}
   #log b{color:var(--ok)} #log i{color:var(--err);font-style:normal}
-  svg{display:block;margin:0 auto}
-  .muted{color:var(--dim);font-size:12px}
-  .stat{display:flex;gap:18px;font-size:12px;color:var(--dim);margin-top:8px}
+  svg{display:block;margin:0 auto;max-width:100%;height:auto}
+  .stat{display:flex;flex-wrap:wrap;gap:8px 18px;font-size:14px;color:var(--dim);margin-top:8px}
   .stat b{color:var(--txt);font-weight:600}
 </style>
 </head>
 <body>
+""" + task_nav("/demo") + r"""
 <header>
-  <h1>handlink 演示</h1>
-  <span class="badge sim" id="bus">连接中…</span>
-  <button id="btnLink" title="打开 CAN 适配器连上真手；掉线后再点一次重连">连接机械手</button>
-  <span class="badge" id="rec">未录制</span>
-  <span class="badge" id="playing" hidden>动作播放中</span>
-  <a class="badge" href="/arm3d" style="text-decoration:none">三维机械臂 →</a>
-  <a class="badge" href="/camera" style="text-decoration:none">摄像头画面 →</a>
-  <span class="muted" style="margin-left:auto">中科灵犀 LG-603 · 六指 6 主动自由度</span>
+  <h1>灵巧手工作台</h1>
+  <p class="muted">查看手指反馈，选择预设动作，或录制一段手部动作。</p>
 </header>
-
-<div class="wrap">
-  <div class="card">
-    <h2>手部状态（/state 实时）</h2>
-    <svg id="hand" viewBox="0 0 260 320" width="300" height="360"></svg>
-    <div class="row" style="justify-content:center;margin-top:6px" id="actions">
-      <button class="danger" onclick="stop()">停止</button>
+<main class="wrap" id="main" tabindex="-1">
+  <section class="card" aria-labelledby="hand-connection">
+    <h2 id="hand-connection">手部设备</h2>
+    <div class="row">
+      <span class="badge sim" id="bus">正在检查连接…</span>
+      <button class="primary" id="btnLink" title="连接机械手：打开 CAN 适配器连接实体灵巧手；掉线后可重连">连接实体灵巧手</button>
     </div>
-    <div class="stat"><span>指令：<b id="cmds">0</b></span><span>最近：<b id="reason">-</b></span></div>
-    <div class="muted" id="linkMsg" style="margin-top:8px">还没确认连接——点右上角「连接机械手」。</div>
-  </div>
-
-  <div style="display:flex;flex-direction:column;gap:18px">
-    <div class="card">
-      <h2>逐指控制（拖动即下发 /pose）</h2>
-      <table><thead><tr><th>手指</th><th>位置</th><th style="width:130px">设定</th><th>电流</th></tr></thead>
-      <tbody id="rows"></tbody></table>
-      <div class="muted" style="margin-top:8px">只改一根手指时，其余电机保持原位（响应里的 <code>held</code>）。</div>
+    <p class="muted" id="linkMsg" role="status">还没确认连接；如需使用实体灵巧手，请先连接。</p>
+  </section>
+  <section class="card" aria-labelledby="hand-actions">
+    <h2 id="hand-actions">选一个动作</h2>
+    <p class="muted">预设动作会发到当前手部通路。停止会结束当前手部动作；实体手保持当前位置，模拟手回零。</p>
+    <div class="action-deck">
+      <div class="row" id="actions"><span class="badge" id="playing" hidden>动作播放中</span></div>
+      <button class="danger" onclick="stop()">停止手部动作</button>
+      <button onclick="resumeHand()">恢复手部控制</button>
+      <span id="handStopStatus" role="status"></span>
     </div>
-
-    <div class="card">
-      <h2>AI 控制（自然语言 → 技能）</h2>
-      <div class="row">
-        <input id="aiText" placeholder="先张开，再握拳，然后食指指一下"
-               style="flex:1;min-width:200px;background:#0e1526;border:1px solid var(--line);
-                      color:var(--txt);border-radius:8px;padding:7px 10px;font-size:13px">
-        <button class="primary" onclick="aiSend(false)">执行</button>
-        <button onclick="aiSend(true)">只看计划</button>
+    <div class="row">
+      <button onclick="track('动作一', true)">查看「动作一」时间线</button>
+      <button onclick="track('动作一')">播放「动作一」</button>
+    </div>
+    <p id="trackSummary" class="muted" role="status" hidden></p>
+  </section>
+  <section class="card" aria-labelledby="hand-feedback">
+    <h2 id="hand-feedback">查看反馈与逐指调节</h2>
+    <p class="muted">滑块松开时发送；用键盘方向键调整时，每次变更也会发送。只改一根手指，其余电机保持原位。</p>
+    <div class="feedback">
+      <svg id="hand" viewBox="0 0 260 320" width="230" height="300" role="img" aria-label="灵巧手姿态示意图，具体角度见反馈表"></svg>
+      <div>
+        <div class="scroll" role="region" aria-label="手指角度与电流" tabindex="0">
+          <table><thead><tr><th scope="col">手指</th><th scope="col">角度</th><th scope="col">调节</th><th scope="col">电流</th></tr></thead>
+          <tbody id="rows"></tbody></table>
+        </div>
+        <div class="stat"><span>已提交指令：<b id="cmds">0</b></span><span>最近指令：<b id="reason">-</b></span></div>
       </div>
-      <div id="aiPlan" class="muted" style="margin-top:8px">
-        技能白名单：张开 / 握拳 / 捏 / 剪刀 / 食指指 / 指定角度 / 保持
-      </div>
     </div>
-
-    <div class="card">
-      <h2>动作 / 录制</h2>
+  </section>
+  <div class="workflows">
+    <section class="card" aria-labelledby="hand-ai">
+      <h2 id="hand-ai">用文字编排动作</h2>
+      <label for="aiText">描述想让灵巧手做的动作</label>
+      <input id="aiText" placeholder="先张开，再握拳，然后食指指一下" aria-describedby="ai-usage">
+      <p class="muted" id="ai-usage">可先查看计划；执行会发送动作。支持张开、握拳、捏、剪刀、食指指、指定角度和保持。</p>
       <div class="row">
-        <button onclick="track('动作一')">播放 动作一</button>
-        <button onclick="track('动作一', true)">预览时间线</button>
+        <button class="primary" onclick="aiSend(true)">只看计划</button>
+        <button onclick="aiSend(false)">执行文字指令</button>
+      </div>
+      <div id="aiPlan" class="muted" role="status"></div>
+    </section>
+    <section class="card" id="records" aria-labelledby="hand-records">
+      <h2 id="hand-records">录制与查看记录</h2>
+      <div class="row">
         <button onclick="recStart()">开始录制</button>
-        <button onclick="recStop()">停止并分析</button>
+        <button onclick="recStop()">结束录制并分析</button>
+        <span class="badge" id="rec" role="status">未录制</span>
       </div>
-      <div id="stats" class="muted">录制结束后这里显示行程、峰值电流、电流占用率。</div>
-    </div>
-
-    <div class="card">
-      <h2>接口日志</h2>
-      <div id="log">等待操作…</div>
-    </div>
+      <div id="stats" class="scroll" role="region" aria-label="录制统计" tabindex="0">录制结束后显示行程、峰值速度、峰值电流和占用率。</div>
+    </section>
   </div>
-</div>
+  <details class="card" id="diagnostics">
+    <summary>问题排查 · 接口日志</summary>
+    <div id="log" tabindex="0" aria-label="接口日志">等待操作…</div>
+  </details>
+</main>
 
 <script>
 const MOTORS = [
@@ -160,9 +218,9 @@ function buildRows(){
   tb.innerHTML = "";
   for (const m of MOTORS){
     const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${m.name}<div class="muted">${m.id}</div></td>
+    tr.innerHTML = `<th scope="row">${m.name}<div class="muted">${m.id}</div></th>
       <td id="v${m.id}">-</td>
-      <td><input type="range" id="s${m.id}" min="0" max="${m.max}" step="1" value="0"></td>
+      <td><input type="range" id="s${m.id}" min="0" max="${m.max}" step="1" value="0" aria-label="调节${m.name}角度（度）"></td>
       <td><div class="bar"><i id="c${m.id}" style="width:0%"></i></div><span class="muted" id="a${m.id}">-</span></td>`;
     tb.appendChild(tr);
   }
@@ -222,7 +280,12 @@ async function randomPose(){
 }
 async function track(name, dry){
   const j = await post("/track", {name, dry_run:!!dry});
-  if (dry && j.timeline) log(`时间线 ${j.timeline.length} 步，共 ${j.duration_ms} ms`);
+  if (dry){
+    const summary = document.getElementById("trackSummary");
+    summary.hidden = false;
+    summary.textContent = j.timeline ? `时间线：${j.timeline.length} 步，共 ${j.duration_ms} 毫秒` : `未能查看时间线：${j.error || "暂无数据"}`;
+    if (j.timeline) log(summary.textContent);
+  }
 }
 async function runAction(name){ return post("/action", {name}); }
 async function loadActions(){
@@ -231,18 +294,33 @@ async function loadActions(){
     const j = await r.json();
     if (!j.ok) return;
     const box = document.getElementById("actions");
-    const stopBtn = box.lastElementChild;
+    const playing = document.getElementById("playing");
     for (const a of j.actions){
       const b = document.createElement("button");
       b.textContent = a.label;
       b.title = a.poses.join(" → ");
       b.onclick = () => runAction(a.name);
-      box.insertBefore(b, stopBtn);
+      box.insertBefore(b, playing);
     }
     log(`已加载 ${j.actions.length} 组预设动作`);
   }catch(e){ log("<i>动作组加载失败</i>"); }
 }
-async function stop(){ return post("/stop", {}); }
+async function stop(){
+  const status = document.getElementById("handStopStatus");
+  status.textContent = "正在请求停止…";
+  try {
+    const j = await post("/stop", {});
+    status.textContent = j.ok ? "已请求停止，停稳须核对反馈。再次操作前请恢复控制。" : "停止未获确认。";
+  } catch (_) { status.textContent = "停止未获确认，请检查服务连接。"; }
+}
+async function resumeHand(){
+  if (!confirm("恢复后，当前控制来源可再次发送手部动作。确认恢复？")) return;
+  const status = document.getElementById("handStopStatus");
+  try {
+    const j = await post("/hand/resume", {});
+    status.textContent = j.ok ? "已恢复手部控制。" : (j.error || "恢复未获确认。");
+  } catch (_) { status.textContent = "恢复未获确认，请检查服务连接。"; }
+}
 async function aiSend(dry){
   const text = document.getElementById("aiText").value.trim();
   const box = document.getElementById("aiPlan");
@@ -282,14 +360,15 @@ function setLink(j){
   linked = ok;
   const kind = (j && j.bus) || "?";
   badge.className = "badge " + (ok ? "ok" : "bad");
-  badge.textContent = ok
-    ? ("已连接 · " + kind + (j.hand_id ? " 0x" + j.hand_id.toString(16).toUpperCase() : ""))
-    : ("未连接 · " + (kind === "sim" ? "仿真" : kind));
+  const source = kind === "sim" ? "模拟手" : kind === "can" ? "实体灵巧手（CAN）" : kind;
+  badge.textContent = (ok ? "已连接 · " : "未连接 · ") + source;
   const parts = [];
   if (j && j.detail) parts.push(j.detail);
+  if (j && j.hand_id) parts.push("设备 ID 0x" + j.hand_id.toString(16).toUpperCase());
   if (j && j.bus === "can" && j.motors) parts.push("六指 " + j.motors + " 路有回传");
-  if (msg && parts.length) msg.textContent = (ok ? "✓ " : "· ") + parts.join(" · ");
-  btn.textContent = ok ? "重连机械手" : "连接机械手";
+  const detail = parts.join(" · ") || (ok ? "已收到手部反馈。" : "如需使用实体灵巧手，请先连接。");
+  if (msg.textContent !== detail) msg.textContent = detail;
+  btn.textContent = ok && kind === "can" ? "重连实体灵巧手" : "连接实体灵巧手";
 }
 async function handStatus(){
   try{
@@ -314,7 +393,7 @@ async function linkHand(){
     if (msg) msg.innerHTML = `<i>请求失败：${e.message}</i>`;
   }finally{
     btn.disabled = false;
-    if (!linked) btn.textContent = "连接机械手";
+    if (!linked) btn.textContent = "连接实体灵巧手";
   }
 }
 
@@ -334,7 +413,7 @@ document.getElementById("btnLink").onclick = linkHand;
 buildHand(); buildRows(); loadActions();
 poll(); setInterval(poll, 120);
 handStatus(); setInterval(handStatus, 1000);
-log("页面已连上服务。点右上「连接机械手」确认手真的在线，再拖滑块下发。");
+log("页面已打开。请确认手部设备来源，再选择动作或调节手指。");
 </script>
 </body>
 </html>

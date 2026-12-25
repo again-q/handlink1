@@ -14,11 +14,14 @@
 from __future__ import annotations
 
 import math
+import re
 import socket
 import threading
 import time
 from collections import deque
-from typing import Deque, Dict, Iterable, List, Optional, Sequence, Tuple
+from contextlib import nullcontext
+from itertools import count
+from typing import Callable, ContextManager, Deque, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import kin
 
@@ -43,8 +46,20 @@ class ArmError(RuntimeError):
     """臂的通信或指令错误。"""
 
 
+class ArmCommandRejected(ArmError):
+    """控制器以完整、匹配的非零状态 ACK 明确拒绝了指令。"""
+
+    def __init__(self, code: int, reply: str) -> None:
+        super().__init__(reply)
+        self.code = code
+
+
+class ArmDispatchUnknown(ArmError):
+    """指令可能已经送达或被接受；不得重发、改用其他指令或继续投递。"""
+
+
 class _LinkLost(ArmError):
-    """29999 连接被对端断开（区别于指令本身报错）。"""
+    """29999 链路损坏或没有可确认的回复。"""
 
 
 def _num(v: float) -> str:
@@ -724,6 +739,7 @@ class DobotArm(Arm):
     """
 
     name = "dobot"
+    _command_ids = count(1)  # 多个连接共享，区别于控制器队列的 ResultID。
 
     CMD_ENABLE = "EnableRobot()"
     CMD_DISABLE = "DisableRobot()"
@@ -750,8 +766,24 @@ class DobotArm(Arm):
     CMD_DRAG_START = "StartDrag()"
     CMD_DRAG_STOP = "StopDrag()"
 
+    # 只有认识的纯读请求可以安全重试，未知指令默认可能有副作用。
+    _READ_ONLY_COMMANDS = frozenset({
+        "GetPose", "GetAngle", "RobotMode", "GetCurrentCommandID", "GetErrorID",
+        "GetQueuedCmdCurrentIndex", "InverseKin", "PositiveKin",
+    })
+    _REQUEST = re.compile(r"([A-Za-z][A-Za-z0-9_]*)\([^();\x00-\x1f\x7f]*\);?")
+    _ACK = re.compile(r"([+-]?[0-9]+)\s*,\s*\{[^;\r\n]*?\}\s*,\s*"
+                      r"([A-Za-z][A-Za-z0-9_]*)\s*\([^();\r\n]*\)\s*;?")
+
     def __init__(self, ip: str = DEFAULT_IP, port: int = CONTROL_PORT,
-                 timeout: float = 3.0, read_timeout: float = 2.0) -> None:
+                 timeout: float = 3.0, read_timeout: float = 2.0, *,
+                 dispatch_gate: Optional[Callable[[], ContextManager[None]]] = None) -> None:
+        """为单个作业传入持 Stop 共享锁并核验作业仍有效的上下文工厂。
+
+        工厂在初次连接前和每次实际发送前调用；拒绝须抛异常，不得抑制异常。
+        连接和收 ACK 均不持共享锁；若连接已在途，Stop 调用方须负责排序。
+        一个绑定作业的实例只有一次连接机会，失联后不能抢占 Stop 的连接。
+        """
         self.ip = ip
         self.port = int(port)
         self.timeout = float(timeout)
@@ -760,46 +792,55 @@ class DobotArm(Arm):
         self._lock = threading.RLock()
         self._last_error: Optional[str] = None
         self._factor = SAFE_SPEED_FACTOR
+        self._dispatch_gate = dispatch_gate
+        self._connection_started = False
+        self.observer = None  # 回调只做非阻塞入队，不能在收发线程写盘。
 
     # -- 连接 -------------------------------------------------------------
+    def _gate(self) -> ContextManager[None]:
+        return self._dispatch_gate() if self._dispatch_gate is not None else nullcontext()
+
     def connect(self) -> None:
-        if self._sock is not None:
-            return
-        try:
-            sock = socket.create_connection((self.ip, self.port), timeout=self.timeout)
-        except OSError as exc:
-            raise ArmError(f"连不上 {self.ip}:{self.port}（{exc}）—— "
-                           f"先确认网线、PC 是 192.168.5.x、臂在 TCP 模式") from exc
-        sock.settimeout(self.read_timeout)
-        try:
-            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-        except OSError:
-            pass
-        self._sock = sock
+        with self._lock:
+            if self._sock is not None:
+                return
+            if self._dispatch_gate is not None:
+                with self._gate():
+                    if self._connection_started:
+                        raise ArmError("作业绑定的 29999 已断开，不允许重连")
+                    self._connection_started = True
+            try:
+                sock = socket.create_connection((self.ip, self.port), timeout=self.timeout)
+            except OSError as exc:
+                raise ArmError(f"连不上 {self.ip}:{self.port}（{exc}）—— "
+                               "先确认网线、PC 是 192.168.5.x、臂在 TCP 模式") from exc
+            try:
+                sock.settimeout(self.read_timeout)
+                try:
+                    sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                except OSError:
+                    pass
+                self._sock = sock
+            except OSError:
+                sock.close()
+                raise
 
     def close(self) -> None:
-        if self._sock is not None:
-            try:
-                self._sock.close()
-            finally:
-                self._sock = None
+        with self._lock:
+            self._drop()
 
     # -- 一问一答 ---------------------------------------------------------
-    #: 29999 只接受一个客户端：别的进程（示教器/DobotStudio/另一个服务）
-    #: 一插进来，我们的连接就会被控制器断开。断开后再发就报 10053。
-    #: 所以这里**自动重连一次再重试**，别让一次抢占就废掉整次下发。
+    #: 29999 只接受一个客户端；只允许未绑定客户端重试已知的只读查询。
     RECONNECT_TRIES = 1
 
     def command(self, text: str) -> str:
-        """发一条 29999 原文，回一条原文。
-
-        和 ``SimArm.command`` 同一个签名——故障场景/上线自检可以拿同一段文本
-        先跑仿真再跑真机，不用写两套。真机这边不做任何解释，
-        错误码原样返回（``-1`` 状态不允许 / ``-10000`` 指令不存在 / ``-50001`` 参数错），
-        要抛异常请用 ``_command``。
-        """
+        """发一条 29999 原文。未绑定的诊断调用仍把确定的错误转为文本。"""
+        if self._dispatch_gate is not None:
+            return self._command(str(text))
         try:
             return self._command(str(text))
+        except ArmDispatchUnknown:
+            raise
         except ArmError as exc:
             return str(exc)
 
@@ -813,64 +854,120 @@ class DobotArm(Arm):
             self._sock = None
 
     def _command(self, text: str) -> str:
-        """发一条指令并等回复；连接被对端断开时自动重连一次。"""
-        last: Optional[Exception] = None
-        for attempt in range(self.RECONNECT_TRIES + 1):
+        """发一条指令并等回复；只有未绑定、已知纯读指令可重连重发。"""
+        # 校验实际线上内容；批量/多行不能借一个只读命令名进入重试路径。
+        request = self._REQUEST.fullmatch(text.strip(" \t"))
+        if request is None:
+            raise ArmError("29999 一次只接受一条 dashboard 指令")
+        name = request[1]
+        read_only = name in self._READ_ONLY_COMMANDS
+        retries = self.RECONNECT_TRIES if read_only and self._dispatch_gate is None else 0
+        payload = (text + "\n").encode("ascii", "ignore")
+        observer = self.observer
+        command_id = next(self._command_ids)
+
+        def record(kind, *, failure=None, **fields):
+            if observer is not None:
+                try:
+                    if failure is not None:
+                        fields.update(error_type=type(failure).__name__, error=str(failure))
+                    observer.event(kind, text=payload[:-1].decode("ascii"), command_id=command_id,
+                                   attempt=attempt + 1, attempt_id=f"{command_id}:{attempt + 1}",
+                                   **fields)
+                except Exception:
+                    pass  # 观察失败不能改变发送、重试或 ACK 判定。
+
+        for attempt in range(retries + 1):
             with self._lock:
                 if self._sock is None:
                     try:
                         self.connect()
-                    except ArmError as exc:
-                        last = exc
-                        if attempt < self.RECONNECT_TRIES:
-                            time.sleep(0.4)
-                            continue
-                        raise
+                    except Exception as exc:
+                        record("command.error", stage="connect", failure=exc)
+                        if not isinstance(exc, ArmError) or attempt == retries:
+                            raise
+                        self._retry_delay()
+                        continue
                 assert self._sock is not None
+                stage = "gate"
                 try:
-                    self._sock.sendall((text + "\n").encode("ascii", "ignore"))
-                    return self._check(self._read())
-                except OSError as exc:
-                    # 10053/10054/WSAECONNRESET：对端把连接掐了，多半是被别的客户端顶掉
+                    # 这里只围真正的 sendall。退出后才等 ACK；Stop 不被 recv 挡住。
+                    try:
+                        with self._gate():
+                            stage = "send"
+                            try:
+                                self._sock.sendall(payload)
+                            except OSError as exc:
+                                # sendall 失败也可能已传完，不能当成「未发送」。
+                                raise _LinkLost(f"发送失败（{exc}）") from exc
+                    finally:
+                        if stage == "send":  # 已离开 Stop 闸门，且确实尝试过发送。
+                            record("command.send")
+                    stage = "ack"
+                    reply = self._read_ack(name, read_only)
+                    record("command.reply", reply=reply, code=0)
+                    return reply
+                except ArmCommandRejected as exc:
+                    record("command.reply", reply=str(exc), code=exc.code)
+                    raise
+                except _LinkLost as exc:
                     self._drop()
-                    last = ArmError(
-                        f"29999 连接被控制器断开（{exc}），重连"
-                        f"{self.RECONNECT_TRIES} 次后仍失败 —— "
-                        "通常是别的程序（示教器 / DobotStudio / 另一个 handlink）"
-                        "占着控制口，先关掉它们")
-                except ArmError as exc:
-                    # 指令层面报错（-xxxx）不是连接问题，重试没意义；
-                    # 只有「连接断了 / 没回复」才值得重连再试
-                    if not isinstance(exc, _LinkLost) and "没有回复" not in str(exc):
+                    record("command.error", stage=stage, failure=exc)
+                    if not read_only:
+                        raise ArmDispatchUnknown(f"{name} 投递状态不明：{exc}") from exc
+                    if attempt == retries:
                         raise
-                    self._drop()
-                    last = exc
-            if attempt < self.RECONNECT_TRIES:
-                time.sleep(0.4)
-        raise last or ArmError("29999 通信失败")
+                except Exception as exc:
+                    record("command.error", stage=stage, failure=exc)
+                    raise
+            self._retry_delay()
+        raise AssertionError("unreachable")
+
+    @staticmethod
+    def _retry_delay() -> None:
+        time.sleep(0.4)
+
+    def _read_ack(self, name: str, read_only: bool) -> str:
+        text = self._read()
+        ack = self._ACK.fullmatch(text)
+        if ack is None or ack[2].lower() != name.lower():
+            if read_only:
+                # 保留历史只读自检中固件返回非 TCP 模式时的解释。
+                low = text.lower()
+                if "control mode" in low and "tcp" in low:
+                    self._check(text)
+            raise _LinkLost(f"ACK 无效或不匹配：{text!r}")
+        try:
+            code = int(ack[1])
+        except ValueError as exc:
+            raise _LinkLost(f"ACK 状态码无效：{ack[1]!r}") from exc
+        if code:
+            raise ArmCommandRejected(code, text)
+        return text
 
     def _read(self) -> str:
         assert self._sock is not None
-        chunks: List[bytes] = []
-        deadline = time.time() + self.read_timeout
-        while time.time() < deadline:
+        buf = bytearray()
+        deadline = time.monotonic() + self.read_timeout
+        while time.monotonic() < deadline:
             try:
                 data = self._sock.recv(4096)
             except socket.timeout:
                 break
             except OSError as exc:
-                # 10054/10053 这类是连接层面的事，交给 _command 去重连
                 raise _LinkLost(f"接收失败（{exc}）") from exc
             if not data:
                 break
-            chunks.append(data)
-            text = b"".join(chunks).decode("utf-8", "ignore")
-            if ";" in text or "{" in text and "}" in text and "\n" in text:
-                break
-        text = b"".join(chunks).decode("utf-8", "ignore").strip()
-        if not text:
-            raise ArmError("臂没有回复（超时）—— 检查是否别的程序占着 29999")
-        return text
+            if not buf:
+                # 上一帧的行尾可能在分开的 TCP 分片里；不把它当成新 ACK。
+                data = data.lstrip(b"\r\n")
+            buf.extend(data)
+            if b";" in buf or b"\n" in buf:
+                try:
+                    return buf.decode("utf-8").strip()
+                except UnicodeDecodeError as exc:
+                    raise _LinkLost("ACK 编码无效") from exc
+        raise _LinkLost("臂没有完整回复（断开或超时）")
 
     @staticmethod
     def _check(text: str) -> str:
@@ -1035,12 +1132,8 @@ class DobotArm(Arm):
 
     def movl_cp(self, pose: Sequence[float], cp: int) -> int:
         """发一条带 cp 的 MovL，返回它的算法队列 ResultID（立即返回，不等运动）。"""
-        text = self._check(self._command(
-            self.CMD_MOV_L_CP.format(fmt_pose(pose), max(0, min(int(cp), 100)))))
-        result = parse_result_id(text)
-        if result is None:
-            raise ArmError(f"MovL 没返回 ResultID，无法判断到位: {text!r}")
-        return result
+        cmd = self.CMD_MOV_L_CP.format(fmt_pose(pose), max(0, min(int(cp), 100)))
+        return self._movl_result_id(cmd)
 
     def movl_r(self, pose: Sequence[float], r_mm: float,
                accel: Optional[int] = None) -> int:
@@ -1058,11 +1151,23 @@ class DobotArm(Arm):
                 "r=%d" % max(0, int(math.floor(float(r_mm) + 0.5)))]
         if accel:
             args.append("a=%d" % max(1, min(int(accel), 100)))
-        text = self._check(self._command("MovL(" + ",".join(args) + ")"))
-        result = parse_result_id(text)
-        if result is None:
-            raise ArmError(f"MovL 没返回 ResultID，无法判断到位: {text!r}")
-        return result
+        return self._movl_result_id("MovL(" + ",".join(args) + ")")
+
+    def _movl_result_id(self, cmd: str) -> int:
+        # 保持同一连接的收发锁，避免判定 ID 不明前有另一条指令插进来。
+        with self._lock:
+            text = self._command(cmd)
+            start, end = text.find("{"), text.find("}")
+            body = text[start + 1:end].strip() if 0 <= start < end else ""
+            if re.fullmatch(r"[0-9]+", body):
+                try:
+                    return int(body)
+                except ValueError:
+                    pass
+            # ACK 已可能代表接受，只是无法追踪。作业连接也不应继续投递。
+            if self._dispatch_gate is not None:
+                self._drop()
+            raise ArmDispatchUnknown(f"MovL 已回复但没有可确认的 ResultID：{text!r}")
 
     def current_cmd_id(self) -> int:
         """``GetCurrentCommandID()``：机器人正在执行的算法队列 ID。"""

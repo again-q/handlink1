@@ -48,7 +48,9 @@ window.__ModuleLoader__.load({
       ".hl-btn.primary{background:var(--dsw-alias-brand-primary,#4d6bfe);border-color:var(--dsw-alias-brand-primary,#4d6bfe);color:#fff}",
       ".hl-btn.primary:hover{filter:brightness(1.06)}",
       ".hl-btn.ghost{border-color:transparent;color:var(--dsw-alias-label-secondary,#5c6270);padding:5px 7px}",
-      ".hl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(330px,1fr));gap:14px;align-items:start}",
+      ".hl-page :focus-visible{outline:2px solid var(--dsw-alias-brand-primary,#4d6bfe);outline-offset:3px}",
+      ".hl-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,330px),1fr));gap:14px;align-items:start}",
+      "@media(max-width:480px){.hl-page{padding:12px 12px 32px}.hl-head-right{margin-left:0}.hl-page .hl-frow{grid-template-columns:minmax(42px,auto) minmax(0,1fr) auto;gap:6px}.hl-page .hl-cur{grid-column:2/-1}}",
       ".hl-col{display:flex;flex-direction:column;gap:14px;min-width:0}",
       ".hl-card{background:var(--dsw-alias-bg-layer-1,#f7f8fa);border:1px solid var(--dsw-alias-border-l1,#e4e7ee);border-radius:12px;padding:13px 15px}",
       ".hl-card h2{font-size:12px;font-weight:600;color:var(--dsw-alias-label-secondary,#5c6270);margin:0 0 10px;letter-spacing:.02em}",
@@ -203,6 +205,7 @@ window.__ModuleLoader__.load({
       var [hand, setHand] = React.useState(null);
       var [draft, setDraft] = React.useState({});
       var [busy, setBusy] = React.useState("");
+      var [stopBusy, setStopBusy] = React.useState(false);
       var [actions, setActions] = React.useState([]);
       var [points, setPoints] = React.useState([]);
       var [tracks, setTracks] = React.useState([]);
@@ -302,6 +305,18 @@ window.__ModuleLoader__.load({
             push("✗ " + label + "  " + (e && e.message ? e.message : e), "err");
             return { ok: false, status: 0, j: { error: String(e) } };
           });
+      }
+
+      function stopHand() {
+        if (stopBusy) return;
+        setStopBusy(true);
+        callPy("POST", "/stop", {})
+          .then(function (res) {
+            if (res.ok) push("✓ 已请求停止手部动作，请核对手部反馈", "ok");
+            else push("✗ 手部停止未确认  " + problemOf(res), "err");
+          })
+          .catch(function (e) { push("✗ 手部停止未确认  " + e, "err"); })
+          .finally(function () { setStopBusy(false); });
       }
 
       function control(action) {
@@ -425,9 +440,13 @@ window.__ModuleLoader__.load({
           }, gloveLabel()),
           ready ? h("button", { className: "hl-btn primary", disabled: !!busy, onClick: connectHand }, "连接机械手") : null,
           ready ? h("button", { className: "hl-btn", disabled: diagBusy, onClick: runDiag }, diagBusy ? "自检中…" : "环境自检") : null,
-          ready ? h("button", { className: "hl-btn", disabled: !!busy, onClick: function () { act("停止（归零）", "POST", "/stop", {}); } }, "停止") : null,
+          ready ? h("button", { className: "hl-btn", disabled: stopBusy, onClick: stopHand }, stopBusy ? "停止请求中…" : "停止手部动作") : null,
+          ready ? h("button", { className: "hl-btn", disabled: stopBusy || !!busy, onClick: function () {
+            if (window.confirm("恢复后，当前控制来源可再次发送手部动作。确认恢复？"))
+              act("恢复手部控制", "POST", "/hand/resume", {});
+          } }, "恢复手部控制") : null,
           h("button", { className: "hl-btn", disabled: busy === "restart", onClick: function () { control("restart"); } }, "重启服务"),
-          ready && status && status.origin ? h("a", { className: "hl-btn", href: status.origin + "/demo", target: "_blank", rel: "noreferrer" }, "完整页面 ↗") : null));
+          ready && status && status.origin ? h("a", { className: "hl-btn", href: status.origin + "/demo", target: "_blank", rel: "noreferrer" }, "打开灵巧手网页 ↗") : null));
 
       function bootPanel() {
         var s = status || {};
@@ -687,10 +706,13 @@ window.__ModuleLoader__.load({
               value: aiText,
               placeholder: "先张开，再握拳，然后食指指一下",
               onChange: function (e) { setAiText(e.target.value); },
-              onKeyDown: function (e) { if (e.key === "Enter") ai(true); },
+              "aria-label": "描述想让灵巧手做的动作",
+              onKeyDown: function (e) {
+                if (e.key === "Enter" && !e.isComposing && !busy) { e.preventDefault(); ai(false); }
+              },
             }),
-            h("button", { className: "hl-btn primary", disabled: !!busy, onClick: function () { ai(true); } }, "执行"),
-            h("button", { className: "hl-btn", disabled: !!busy, onClick: function () { ai(false); } }, "只看计划")),
+            h("button", { className: "hl-btn primary", disabled: !!busy, onClick: function () { ai(false); } }, "预览动作计划"),
+            h("button", { className: "hl-btn", disabled: !!busy, onClick: function () { ai(true); } }, "执行文字指令")),
           aiPlan ? h("p", { className: "hl-muted", style: { marginTop: "8px" } },
             (aiPlan.plan && aiPlan.plan.source ? "来源 " + aiPlan.plan.source + " · " : "") + (aiPlan.explain || "")) : null,
           h("p", { className: "hl-muted", style: { marginTop: "6px" } },

@@ -45,9 +45,11 @@ def main(argv) -> int:
         print(f"找不到插件副本目录：{DST}")
         return 2
 
+    sources = {rel: SRC / rel for rel in _wanted(SRC)}
+    sources[Path("static/plan.html")] = ROOT / "docs" / "plan.html"
     added, changed, same = [], [], 0
-    for rel in _wanted(SRC):
-        s, d = SRC / rel, DST / rel
+    for rel, s in sources.items():
+        d = DST / rel
         if not d.exists():
             added.append(rel)
         elif not filecmp.cmp(s, d, shallow=False):
@@ -70,7 +72,7 @@ def main(argv) -> int:
 
     for rel in added + changed:
         (DST / rel).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(SRC / rel, DST / rel)
+        shutil.copyfile(sources[rel], DST / rel)
     print(f"\n已同步 {len(added) + len(changed)} 个文件 → {DST}")
     print("记得重新 pnpm pack 才生效")
     return 0

@@ -38,6 +38,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .config_scope import scoped_path
+
 #: 教点的标准顺序（画布坐标）：左上、右上、右下、左下
 ORDER = ("tl", "tr", "br", "bl")
 ORDER_LABEL = {"tl": "左上", "tr": "右上", "br": "右下", "bl": "左下"}
@@ -54,10 +56,15 @@ MIN_SIDE_MM = 40.0
 ENV_PATH = "HANDLINK_WORKAREA"
 
 
-def area_path() -> Path:
-    """工作区文件在哪：HANDLINK_WORKAREA 或包内 config/workarea.json。"""
+def area_path(path: Optional[Path] = None) -> Path:
+    """工作区文件：拟真隔离目录，或 HANDLINK_WORKAREA / 包内配置。"""
     import os
 
+    isolated = scoped_path("workarea.json", atomic=True)
+    if isolated is not None:
+        return isolated
+    if path is not None:
+        return Path(path)
     env = os.environ.get(ENV_PATH)
     if env:
         return Path(env)
@@ -92,6 +99,7 @@ class WorkArea:
     name: str = "default"
     stamp: str = ""
     note: str = ""
+    grip_model: str = ""
 
     @property
     def region_x(self) -> Tuple[float, float]:
@@ -154,6 +162,7 @@ class WorkArea:
     def as_dict(self) -> Dict[str, Any]:
         return {
             "name": self.name,
+            "grip_model": self.grip_model,
             "note": self.note,
             "stamp": self.stamp,
             "corners": [[round(v, 3) for v in c] for c in self.corners],
@@ -178,7 +187,7 @@ DEFAULT = WorkArea()
 
 
 def load(path: Optional[Path] = None) -> WorkArea:
-    target = Path(path) if path is not None else area_path()
+    target = area_path(path)
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -203,13 +212,14 @@ def load(path: Optional[Path] = None) -> WorkArea:
             name=str(raw.get("name") or "default"),
             stamp=str(raw.get("stamp") or ""),
             note=str(raw.get("note") or ""),
+            grip_model=str(raw.get("grip_model") or ""),
         )
     except (IndexError, TypeError, ValueError):
         return DEFAULT
 
 
 def save(area: WorkArea, path: Optional[Path] = None) -> Path:
-    target = Path(path) if path is not None else area_path()
+    target = area_path(path)
     payload = {
         "corners": [[round(v, 3) for v in c] for c in area.corners],
         "flange_z": round(float(area.flange_z), 3),
@@ -224,6 +234,7 @@ def save(area: WorkArea, path: Optional[Path] = None) -> Path:
         "name": area.name,
         "note": area.note,
         "stamp": area.stamp or _stamp(),
+        "grip_model": area.grip_model,
         "_comment": "拖动示教学到的工作区（法兰坐标，毫米）。改了要重新教一遍四个角。",
     }
     try:
@@ -507,7 +518,25 @@ def _rpy_matrix(roll: float, pitch: float, yaw: float):
                              math.radians(yaw))
 
 
-def upright_deviation_deg(pose: Sequence[float]) -> float:
+# 仅隔离拟真：与 armview 的小指侧模型同一局部坐标，非真机 TCP。
+SIM_FIST = "sim-fist-x-v1"
+SIM_TIP_MM = (108.0, -23.0, 102.0)
+SIM_RPY = (90.0, 90.0, 0.0)
+
+
+def sim_tip_delta(rpy):
+    from . import kin
+    return kin._mulvec(_rpy_matrix(*rpy), SIM_TIP_MM)
+
+
+def sim_contact_pose(pose):
+    """把同一笔尖接触点换算成固定拟真书写姿态，避免 pitch=90 时平均欧拉角。"""
+    now = sim_tip_delta(pose[3:6])
+    ref = sim_tip_delta(SIM_RPY)
+    return [pose[i] + now[i] - ref[i] for i in range(3)] + list(SIM_RPY)
+
+
+def upright_deviation_deg(pose: Sequence[float], *, sim_fist: bool = False) -> float:
     """法兰姿态的**笔杆竖直偏差**（度）：工具 Z 轴与「竖直向下」的夹角。
 
     直写的整套前提（笔尖-法兰是常数偏移、四角法兰 z 必须相等）都建立在
@@ -518,16 +547,18 @@ def upright_deviation_deg(pose: Sequence[float]) -> float:
     进了 tool_rpy 参数——写出来的字跟着歪。所以标定入口要用这个量做闸门。
     """
     R = _rpy_matrix(float(pose[3]), float(pose[4]), float(pose[5]))
-    return math.degrees(math.acos(max(-1.0, min(1.0, -R[2][2]))))
+    if not all(math.isfinite(float(v)) for v in pose[:6]):
+        raise ValueError("位姿必须为有限值")
+    return math.degrees(math.acos(max(-1.0, min(1.0, -R[2][0 if sim_fist else 2]))))
 
 
 def upright_reject(pose: Sequence[float],
-                   tol_deg: float = TILT_TOL_DEG) -> Optional[str]:
-    """竖直闸门：偏差在容差内回 None，超了回一句人话错误（带实测偏差）。"""
-    dev = upright_deviation_deg(pose)
+                   tol_deg: float = TILT_TOL_DEG, *, sim_fist: bool = False) -> Optional[str]:
+    """仅由隔离拟真服务选择示意笔轴；不接受请求体指定方向。"""
+    dev = upright_deviation_deg(pose, sim_fist=sim_fist)
     if dev > float(tol_deg):
-        return ("笔杆偏了 %.1f°（容差 %.1f°）：拳握式的手要正、笔杆竖直朝下，"
-                "把腕掰正了再标定" % (dev, float(tol_deg)))
+        label = "拟真拳握笔杆" if sim_fist else "按法兰 +Z 假设，笔杆"
+        return "%s偏了 %.1f°（容差 %.1f°），请核实握笔轴与标定，不要仅凭读数掰正手腕" % (label, dev, float(tol_deg))
     return None
 
 
@@ -577,17 +608,13 @@ def reachability(corners: Sequence[Sequence[float]],
 def solve_two(poses: Sequence[Sequence[float]],
               aspect: Optional[float] = None,
               joints: Optional[Sequence[Sequence[float]]] = None,
-              name: str = "direct", note: str = "") -> Dict[str, Any]:
+              name: str = "direct", note: str = "", *, sim_fist: bool = False) -> Dict[str, Any]:
     """**直写**标定：教左上、右下两个对角点。
 
     为什么两个点就够（这是直写才有的便宜）
     ----------------------------------------
-    笔杆竖直时笔尖就在法兰正下方::
-
-        笔尖 = 法兰 + (0, 0, -L)        L 是常数
-
-    所以笔尖的 x、y **就是**法兰的 x、y（偏移为零），z 只差一个常数。教点读到的
-    法兰坐标直接就是笔尖落在纸上的坐标——**不需要知道 L 是多少**。
+    固定姿态时，笔尖 = 法兰 + R·tip_tool。偏移不一定沿 Z，但平移不改变纸面形状。
+    规划仍用法兰坐标；隔离拟真先按笔尖接触点统一到同一姿态，再计算两角。
 
     两个对角点给不出三样东西
     --------------------------
@@ -613,18 +640,15 @@ def solve_two(poses: Sequence[Sequence[float]],
             return {"ok": False, "error": "第 %d 个位姿要是 6 个数" % (i + 1)}
         pts.append([float(v) for v in p])
 
+    tilt_deg = [upright_deviation_deg(p, sim_fist=sim_fist) for p in pts]
+    upright = all(t <= TILT_TOL_DEG for t in tilt_deg)
+    if sim_fist:
+        if not upright:
+            return {"ok": False, "stage": "upright", "error": "模拟拳握笔轴超差", "tilt_deg": tilt_deg}
+        pts = [sim_contact_pose(p) for p in pts]
     tl, br = pts[0], pts[1]
     dz = abs(tl[2] - br[2])
     flange_z = (tl[2] + br[2]) / 2.0
-
-    # 直写的前提：两个角都**竖直朝下**。
-    # 工具 Z 轴朝下 ⇔ R·(0,0,1) = (0,0,−1) ⇔ 旋转矩阵第三列的 z 分量 = −1。
-    tilt_deg: List[float] = []
-    for p in pts:
-        R = _rpy_matrix(p[3], p[4], p[5])
-        tilt_deg.append(math.degrees(
-            math.acos(max(-1.0, min(1.0, -R[2][2])))))
-    upright = all(t <= TILT_TOL_DEG for t in tilt_deg)
 
     dx = br[0] - tl[0]
     dy = br[1] - tl[1]
@@ -655,17 +679,22 @@ def solve_two(poses: Sequence[Sequence[float]],
         warn.append("没给纸的宽高比，按 A4 横放（297:210）算的。"
                     "纸不是 A4 的话，转角会偏——把实际宽高比填进去就准了。")
 
-    # 两个角还原成完整的矩形（另外两个角由转角推出来）
+    # 两个角还原成完整的矩形（另外两个角由转角推出来）。
+    #
+    # rot_deg 是用 atan2(dy,dx) 算的，vy 已经带上了对角线的上下方向：
+    #   tl + w·ux + h·vy 应当正好是给定的右下角 br。
+    # 以前这里又乘了一个 y_dir 去“纠正”dy 的符号，遇到右下角在上边下方
+    # （dy<0，例如模拟角 tl=(+54,-355)、br=(-86,-445)）会把高度方向翻到
+    # 另一侧，纸面整体跑出 96 mm，教的 br 也不在算出的四边形里。
     th = math.radians(rot_deg)
     ux = (math.cos(th), math.sin(th))        # 画布 u 方向（向右）
     vy = (-math.sin(th), math.cos(th))       # 画布 v 方向（向下）
-    y_dir = -1.0 if dy < 0 else 1.0          # 画布 v 增加时基座 y 是增还是减
     corners = (
         (tl[0], tl[1], tl[2]),
         (tl[0] + ux[0] * w_mm, tl[1] + ux[1] * w_mm, tl[2]),
-        (tl[0] + ux[0] * w_mm + vy[0] * h_mm * y_dir,
-         tl[1] + ux[1] * w_mm + vy[1] * h_mm * y_dir, br[2]),
-        (tl[0] + vy[0] * h_mm * y_dir, tl[1] + vy[1] * h_mm * y_dir, flange_z),
+        (tl[0] + ux[0] * w_mm + vy[0] * h_mm,
+         tl[1] + ux[1] * w_mm + vy[1] * h_mm, br[2]),
+        (tl[0] + vy[0] * h_mm, tl[1] + vy[1] * h_mm, flange_z),
     )
 
     # 教点时的**关节角**，规划时拿它当反解种子。
@@ -707,6 +736,7 @@ def solve_two(poses: Sequence[Sequence[float]],
         seed_joints=tuple(seed),
         rpy=(_mean([p[3] for p in pts]), _mean([p[4] for p in pts]),
              _mean([p[5] for p in pts])),
+        grip_model=SIM_FIST if sim_fist else "",
         canvas_top_is_far=bool(dy < 0),
         mirror_x=bool(dx < 0),
         mirror_y=False,

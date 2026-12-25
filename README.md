@@ -105,6 +105,10 @@ python -m handlink serve --port 8766
 随机抓握、播放动作、开关录制并当场看分析表；右边是接口日志，每次操作都对应一条
 真实的 HTTP 调用。页面上的手是 `/state` 的实时映射。
 
+**实验黑匣子**：工作台导航栏「开始记录」→ 正常实验 →「结束记录」。独立于手部录制和示教回放。
+关页面不会停止服务端记录；结束记录不会停机。实验后在服务工作目录运行
+`python -m handlink.experiment_review` 检查最近一轮。详见[实验记录与离线诊断](docs/实验记录与离线诊断.md)。
+
 页面右上角有 **「连接机械手」** 按钮：点它才会去开 CAN 适配器（等价于
 `POST /hand/attach {"bus":"can"}`），连上后徽章变绿写「已连接 · can 0x64」，
 下面一行写帧数 / 校准状态；掉线后按钮变回「连接机械手」，再点一次就是重连。
@@ -143,7 +147,8 @@ python demo/render_poses.py   # 把姿态渲染成 demo/poses.png（需要 Pillo
 | POST | `/pose` | 下发姿态 `{"motors": [...], "reason": "..."}` |
 | POST | `/point` | 套用点位 `{"name": "rock"}` |
 | POST | `/track` | 播放动作 `{"name": "动作一", "scale": 1.0, "dry_run": false}` |
-| POST | `/stop` | 停止动作并回零（真机是就地定住） |
+| POST | `/stop` | 请求停止手部动作并禁止后续下发；返回不代表已停稳 |
+| POST | `/hand/resume` | 显式恢复手部控制；当前控制来源恢复发送，已取消的旧任务不会续跑 |
 | POST | `/record/start` `/record/stop` | 录制开关 |
 | POST | `/analyze` | 分析录制文件 `{"path": "demo/run.jsonl"}` |
 | GET | `/glove/state` | 手套监听状态、模式、帧率、六指实时角度 |
@@ -199,6 +204,20 @@ python demo/render_poses.py   # 把姿态渲染成 demo/poses.png（需要 Pillo
 | POST | `/arm/poses` | `{"name":"桌面抓取","joints":[...]}` 保存；`joints` 不给就存「现在这个姿态」，名字留空自动编号，重名覆盖 |
 | POST | `/arm/poses/delete` | `{"name":"桌面抓取"}` 删掉一个保存的姿态 |
 
+拟真环境（常驻虚拟 Nova 5 的独立入口，2026-12-11 起）：
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| GET | `/sim` | 拟真入口页：常驻状态、进出拟真、标定自检 |
+| GET | `/sim/debug?panel=trace` | 打开拟真写字工作台，只操作独立拟真实例 |
+| GET | `/sim/state` | 常驻状态、是否进入拟真、反馈是否新鲜 |
+| POST | `/sim/enter` | 进入独立拟真或恢复过期反馈，返回 `api_base` 和 `epoch` |
+| POST | `/sim/exit` | 退出拟真并让旧请求、旧预览失效；不切换主设备 |
+| POST | `/sim/selfcheck` | 在独立临时拟真实例验证标定逻辑，不写配置、不改变练习实例 |
+| GET / POST | `/sim/api/*` | 访问当前拟真实例，携带 `X-Handlink-Sim-Epoch` |
+
+拟真与主服务的设备和配置相互独立。进出拟真不会重连实体机械臂；模型预览不代表真实设备反馈。操作步骤和验证边界见[拟真环境](<docs/拟真环境.md#L102-L135>)。
+
 相机实时环境（`/arm3d` 的「相机实时环境」卡片，第 8.8 节）：
 
 | 方法 | 路径 | 说明 |
@@ -220,8 +239,6 @@ python demo/render_poses.py   # 把姿态渲染成 demo/poses.png（需要 Pillo
 ### 摄像头页面怎么用
 
 `http://127.0.0.1:8766/camera`：左边实时画面，右边设备 / 参数 / 识别。
-
-![摄像头页面看到的画面](docs/camera-preview.jpg)
 
 - 设备在 OpenCV 里是「后端 + index」，**不是设备名**：同一台机器上 MSMF 和 DirectShow
   的编号不一样，插拔一次还会整体漂移。所以先点「扫描」，看哪个组合真能出图
@@ -719,6 +736,11 @@ python -m unittest tests.test_pick_realistic -v    # 抓取在「会卡住」的
 
 规则：**要证明一段代码在真机上不会出某类事故，用 `VirtualDobot`；只想证明逻辑对，用 `SimArm`。**
 `--sim-arm` 起的实例端口由系统分配，不碰 `192.168.5.1`，现场开着真机也不会被干扰。
+
+**常驻 + 独立入口（2026-12-11 起）**：`VirtualDobot` 随服务常驻（懒启动），
+不用 `--sim-arm` 也能随时从 <http://127.0.0.1:8766/sim> 进拟真调试；
+开发新规矩是**先拟真后真机**——标定类流程先跑 `/sim/selfcheck`
+（竖直握笔标定全流程，不写盘），跑绿了再上真机。
 
 所有数字的出处（GetPose 3.9 ms、ServoJ ACK 6.2 ms、0.6 A 卡 118°、3000 帧/秒…）、
 每个坑的触发方式，以及这套仿真**自己撞出来的两个真缺陷**——抓取互锁会放行卡在

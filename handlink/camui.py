@@ -4,162 +4,171 @@
 识别结果走同一套接口返回，识别不开也照常能看画面。
 """
 
+from .webui import TASK_CSS, task_nav
+
+
 HTML = r"""<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
-<title>handlink 摄像头 · 实时画面</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>摄像头与录音 · handlink</title>
 <style>
-  :root{--bg:#0b1020;--panel:#141c33;--line:#24304f;--txt:#e6ecff;--dim:#8d9bbd;
+""" + TASK_CSS + r"""
+  :root{--bg:#0b1020;--panel:#141c33;--line:#24304f;--txt:#e6ecff;--dim:#aebcda;
         --ok:#4ade80;--warn:#fbbf24;--err:#f87171;--accent:#60a5fa}
-  *{box-sizing:border-box}
-  body{margin:0;background:var(--bg);color:var(--txt);font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif}
-  header{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--line);flex-wrap:wrap}
-  header h1{font-size:16px;margin:0;font-weight:600}
-  .badge{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--dim)}
   .badge.on{color:var(--ok);border-color:#14532d;background:#052e16}
-  .badge.off{color:var(--dim)}
   .badge.err{color:var(--err);border-color:#7f1d1d;background:#2a0f0f}
-  .wrap{display:grid;grid-template-columns:minmax(420px,1fr) 380px;gap:18px;padding:18px;max-width:1500px;margin:0 auto}
-  .card{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px}
-  .card h2{font-size:13px;margin:0 0 10px;color:var(--dim);font-weight:600;letter-spacing:.04em}
-  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-bottom:8px}
-  button{cursor:pointer;border:1px solid var(--line);background:#1b2440;color:var(--txt);
-         padding:7px 12px;border-radius:9px;font-size:13px}
-  button:hover{border-color:var(--accent);color:#fff}
-  button.primary{background:#1d4ed8;border-color:#2563eb}
-  button.danger{background:#7f1d1d;border-color:#b91c1c}
-  button:disabled{opacity:.45;cursor:not-allowed}
-  select,input[type=number]{background:#0e1526;border:1px solid var(--line);color:var(--txt);
-         border-radius:8px;padding:6px 8px;font-size:13px}
-  #stage{position:relative;background:#05080f;border-radius:12px;overflow:hidden;min-height:320px;
+  .wrap{display:grid;grid-template-columns:minmax(0,1.65fr) minmax(0,1fr)}
+  .camera-work{min-width:0}
+  #stream,#mic{flex:1 1 220px}
+  .secondary-tasks{align-self:start}
+  .pick-controls input{width:9ch}
+  @media(max-width:840px){.wrap{grid-template-columns:minmax(0,1fr)}}
+  #stage{position:relative;background:#05080f;border-radius:12px;overflow:hidden;min-height:clamp(160px,40vw,320px);
          display:flex;align-items:center;justify-content:center}
   #view{display:block;width:100%;height:auto;max-height:72vh;object-fit:contain}
+  #btnTrack[aria-disabled=true],#track-confirm[aria-disabled=true]{opacity:.55;cursor:wait}
+  #track-outline{position:absolute;pointer-events:none;border:2px solid #fcd34d;
+                 box-shadow:inset 0 0 0 1px #111827;box-sizing:border-box}
   #placeholder{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px;
-               align-items:center;justify-content:center;color:var(--dim);font-size:13px;text-align:center;padding:20px}
-  table{width:100%;border-collapse:collapse;font-size:13px}
+               align-items:center;justify-content:center;color:var(--dim);font-size:14px;text-align:center;padding:20px}
+  table{width:100%;border-collapse:collapse;font-size:14px}
   th,td{text-align:left;padding:5px 4px;border-bottom:1px solid #1d2743}
   th{color:var(--dim);font-weight:500;width:38%}
   td{font-variant-numeric:tabular-nums}
-  .muted{color:var(--dim);font-size:12px}
   .flex{display:grid;grid-template-columns:auto 1fr auto;gap:8px;align-items:center;font-size:12px}
   .bar{height:6px;background:#1d2743;border-radius:99px;overflow:hidden}
   .bar>i{display:block;height:100%;background:linear-gradient(90deg,#60a5fa,#a78bfa);width:0}
   #log{height:110px;overflow:auto;font:12px/1.5 ui-monospace,Consolas,monospace;color:#9fb0d0;white-space:pre-wrap}
   #log b{color:var(--ok)} #log i{color:var(--err);font-style:normal}
-  a{color:var(--accent);text-decoration:none}
 </style>
 </head>
 <body>
+""" + task_nav("/camera") + r"""
 <header>
-  <h1>handlink 摄像头</h1>
-  <span class="badge off" id="live">未连接</span>
-  <span class="badge" id="res">-</span>
-  <span class="badge" id="fps">-</span>
-  <span class="badge" id="recog">识别未开</span>
-  <span class="muted" style="margin-left:auto">MJPEG 直出 · 同一网段可直接嵌入 <code>&lt;img src="/camera.mjpg"&gt;</code></span>
+  <h1>摄像头与录音</h1>
+  <p class="muted">查看画面、识别手部，或单独使用麦克风。看魔方或对齐桌面请去<a href="/vision">视觉标定</a>。</p>
 </header>
-
-<div class="wrap">
-  <div style="display:flex;flex-direction:column;gap:14px">
-    <div class="card" style="padding:10px">
+<main class="wrap" id="main" tabindex="-1">
+  <div class="col camera-work">
+    <section class="card" aria-labelledby="cam-setup">
+      <h2 id="cam-setup">选择并打开摄像头</h2>
+      <label for="stream">摄像头与取流方式</label>
+      <div class="row">
+        <select id="stream" aria-describedby="phys"></select>
+        <button onclick="scan()">重新扫描</button>
+      </div>
+      <p class="muted" id="phys">正在读取设备…</p>
+      <div class="row">
+        <button class="primary" id="btnOpen" onclick="openCam()">打开摄像头</button>
+        <button id="btnClose" onclick="closeCam()" disabled>关闭摄像头</button>
+        <span class="badge off" id="live">未打开</span>
+        <span class="badge" id="res">-</span>
+        <span class="badge" id="fps">-</span>
+      </div>
+      <p class="muted" id="hint" role="status"></p>
+    </section>
+    <section class="card" aria-labelledby="cam-preview">
+      <h2 id="cam-preview">查看实时画面</h2>
       <div id="stage">
-        <img id="view" alt="实时画面" hidden>
-        <div id="placeholder">摄像头未打开<br><span class="muted">右边选一路设备，点「打开」</span></div>
+        <img id="view" alt="摄像头实时画面" draggable="false" hidden>
+        <div id="track-outline" aria-hidden="true" hidden></div>
+        <div id="placeholder">摄像头未打开<br><span class="muted">先选择设备，再点「打开摄像头」。</span></div>
       </div>
-      <div class="row" style="margin:10px 0 0">
-        <button class="primary" id="btnOpen" onclick="openCam()">打开</button>
-        <button class="danger" id="btnClose" onclick="closeCam()" disabled>关闭</button>
-        <button onclick="shot()">截图 PNG</button>
-        <button onclick="reconnect()">重连画面</button>
-        <span class="muted" id="hint" style="margin-left:auto"></span>
+      <div class="row" style="margin-top:12px">
+        <button onclick="shot()">下载截图（PNG）</button>
+        <button onclick="reconnect()" aria-describedby="reconnect-note">重连画面</button>
       </div>
-    </div>
-
-    <div class="card">
-      <h2>设备与取流方式</h2>
+      <p class="muted" id="reconnect-note">摄像头已打开时只重新加载画面；未打开时会尝试打开摄像头。</p>
+    </section>
+    <details class="card">
+      <summary>调整画面 · 旋转、镜像与分辨率</summary>
       <div class="row">
-        <select id="stream" style="flex:1;min-width:240px"></select>
-        <button onclick="scan()">扫描</button>
-      </div>
-      <div class="muted" id="phys">读取物理设备…</div>
-    </div>
-  </div>
-
-  <div style="display:flex;flex-direction:column;gap:14px">
-    <div class="card">
-      <h2>参数</h2>
-      <div class="row">
-        <label class="muted">旋转</label>
+        <label class="muted" for="rotate">旋转</label>
         <select id="rotate" onchange="applyCfg()">
           <option value="0">0°</option><option value="90">90°</option>
           <option value="180">180°</option><option value="270">270°</option>
         </select>
-        <label class="muted">镜像</label>
+        <label class="muted" for="mirror">镜像</label>
         <select id="mirror" onchange="applyCfg()">
           <option value="0">关</option><option value="1">开</option>
         </select>
       </div>
       <div class="row">
-        <label class="muted">分辨率</label>
+        <label class="muted" for="size">分辨率</label>
         <select id="size" onchange="applyCfg()">
-          <option value="640x480">640×480（最流畅）</option>
+          <option value="640x480">640×480（默认）</option>
           <option value="1280x720">1280×720</option>
           <option value="1280x800">1280×800</option>
           <option value="960x600">960×600</option>
           <option value="640x360">640×360</option>
         </select>
       </div>
-      <div class="muted">改完参数会重开一次设备（约 1 秒出画面）。</div>
-    </div>
-
-    <div class="card">
-      <h2>状态</h2>
+      <div class="muted">画面已打开时，修改任一设置会重开摄像头。</div>
+    </details>
+    <details class="card" id="diagnostics">
+      <summary>问题排查 · 设备状态和接口日志</summary>
       <table>
-        <tr><th>后端 / index</th><td id="sBackend">-</td></tr>
-        <tr><th>分辨率</th><td id="sRes">-</td></tr>
-        <tr><th>帧率</th><td id="sFps">-</td></tr>
-        <tr><th>累计帧 / 错误</th><td id="sFrames">-</td></tr>
-        <tr><th>最近错误</th><td id="sErr">-</td></tr>
+        <tr><th scope="row">取流方式 / 设备编号</th><td id="sBackend">-</td></tr>
+        <tr><th scope="row">分辨率</th><td id="sRes">-</td></tr>
+        <tr><th scope="row">帧率</th><td id="sFps">-</td></tr>
+        <tr><th scope="row">累计帧 / 错误</th><td id="sFrames">-</td></tr>
+        <tr><th scope="row">最近错误</th><td id="sErr">-</td></tr>
       </table>
-    </div>
-
-    <div class="card">
-      <h2>视觉识别</h2>
+      <p class="muted">实时画面接口：<code>/camera.mjpg</code>（MJPEG）。</p>
+      <div id="log" tabindex="0" aria-label="接口日志">等待操作…</div>
+    </details>
+  </div>
+  <div class="col secondary-tasks">
+    <section class="card" aria-labelledby="cam-hands">
+      <h2 id="cam-hands">识别手部</h2>
+      <p class="muted">人手会显示各指弯曲量；机械手跟踪只给出位置和置信度。</p>
       <div class="row">
-        <button id="btnTrack" onclick="pickTrack()">框住机械手（点手掌）</button>
-        <button id="btnRecog" onclick="toggleRecog()">开识别（MediaPipe 人手）</button>
+        <button id="btnRecog" class="primary" onclick="toggleRecog()">开始识别人手</button>
+        <span class="badge" id="recog">识别未开</span>
+        <button id="btnTrack" aria-expanded="false" aria-controls="track-point" onclick="pickTrack()">选取机械手模板</button>
       </div>
-      <div class="row"><span class="muted" id="recogHint"></span></div>
+      <div class="pick-controls" id="track-point" hidden role="group" aria-label="机械手模板" aria-describedby="track-help track-status">
+        <div class="row">
+          <label for="track-mode">模板选取方式</label>
+          <select id="track-mode"><option value="palm">点选掌心</option><option value="rect">矩形框选</option></select>
+        </div>
+        <p class="muted" id="track-help">坐标从当前画面左上角起算，单位为原图像素。矩形可点选两个对角，也可填写左上角和宽高。输入后按 Enter 确认，Esc 取消。</p>
+        <div class="row">
+          <label for="track-x" id="track-x-label">掌心横向像素</label><input type="number" id="track-x" min="0" step="1">
+          <label for="track-y" id="track-y-label">掌心纵向像素</label><input type="number" id="track-y" min="0" step="1">
+        </div>
+        <div class="row" id="track-size" hidden>
+          <label for="track-w">模板宽度</label><input type="number" id="track-w" min="16" step="1">
+          <label for="track-h">模板高度</label><input type="number" id="track-h" min="16" step="1">
+        </div>
+        <div class="row"><button id="track-confirm" type="button">确认掌心</button></div>
+      </div>
+      <p class="muted" id="track-status" role="status"></p>
+      <p class="muted" id="recogHint" role="status"></p>
       <div id="handBox" class="muted">没有识别结果。</div>
-      <div class="row" style="margin-top:10px">
-        <span class="muted">人手的「每根手指弯曲量」会出现在下面；机械手只给位置和置信度。</span>
-      </div>
       <div id="flexBox"></div>
-    </div>
-
-    <div class="card">
-      <h2>麦克风</h2>
+    </section>
+    <section class="card" id="records" aria-labelledby="cam-audio">
+      <h2 id="cam-audio">麦克风与录音</h2>
+      <p class="muted">录音与摄像头分开操作；先选麦克风，再试录或正式录音。</p>
+      <label for="mic">麦克风</label>
       <div class="row">
-        <select id="mic" style="flex:1;min-width:170px"></select>
+        <select id="mic"></select>
         <button id="btnMicTest" onclick="micTest()">试录 2 秒</button>
       </div>
       <div class="row">
         <button class="primary" id="btnMic" onclick="micToggle()">开始录音</button>
         <span class="muted" id="micState">未在录制</span>
       </div>
-      <div class="flex"><span class="muted">电平</span>
+      <div class="flex"><span class="muted">音量</span>
         <div class="bar"><i id="micLevel" style="width:0%"></i></div>
         <span class="muted" id="micDb">-90 dB</span></div>
-      <div class="muted" id="micLast" style="margin-top:8px">USB 摄像头的麦一般显示成「麦克风 (USB2.0 MIC)」。</div>
-    </div>
-
-    <div class="card">
-      <h2>接口日志</h2>
-      <div id="log">等待操作…</div>
-    </div>
+      <div class="muted" id="micLast" style="margin-top:8px">USB 摄像头的麦克风一般显示为「麦克风 (USB2.0 MIC)」。</div>
+    </section>
   </div>
-</div>
+</main>
 
 <script>
 const FINGER_NAMES = {"102":"拇指1","107":"拇指2","103":"食指","104":"中指","105":"无名指","106":"小指"};
@@ -233,7 +242,11 @@ async function openCam(){
   readSelect();
   cfg.saved = true; saveCfg();
   const j = await api("/camera/open", cfg);
-  if (!j.ok){ log(`<i>✗ 打不开：${j.error}</i>`); return; }
+  if (!j.ok){
+    document.getElementById("hint").textContent = `未能打开摄像头：${j.error || "原因未知"}。请检查设备是否被占用，或重新扫描后重试。`;
+    log(`<i>✗ 打不开：${j.error}</i>`); return;
+  }
+  document.getElementById("hint").textContent = j.fallback ? `所选设备没有画面，服务切换到了 ${j.used}。` : "";
   if (j.fallback) log(`<b>↪ 自动切到</b> ${j.used}（原选的那路没画面）`);
   if (j.native_size) log(`<b>↪ 改用设备原生分辨率</b> ${j.width}×${j.height}（页面存的那个它不支持）`);
   syncControls(j);
@@ -250,6 +263,7 @@ async function applyCfg(){
   if (streaming) await openCam();
 }
 function startView(){
+  if (picking) endTrackPick("画面已重新加载，选取已取消，请等待新画面后重选。");
   streaming = true;
   const img = document.getElementById("view");
   img.hidden = false;
@@ -257,10 +271,15 @@ function startView(){
   img.src = "/camera.mjpg?t=" + Date.now();
   document.getElementById("btnOpen").disabled = true;
   document.getElementById("btnClose").disabled = false;
-  img.onerror = () => { log("<i>画面断了</i>"); };
+  img.onerror = () => {
+    if (picking) endTrackPick("画面已断开，选取已取消，请重连后重选。");
+    document.getElementById("hint").textContent = "画面已断开，可尝试「重连画面」。";
+    log("<i>画面断了</i>");
+  };
 }
 function stopView(){
   streaming = false;
+  if (picking) endTrackPick("摄像头已关闭，选取已取消。");
   const img = document.getElementById("view");
   img.hidden = true;
   img.removeAttribute("src");
@@ -280,49 +299,189 @@ function shot(){
 }
 
 // ---- 识别
-let picking = false;
+let picking = false, trackBusy = false, trackCorner = null;
+const trackById = id => document.getElementById(id);
+const trackInputs = ["track-x", "track-y", "track-w", "track-h"];
+function setTrackPick(active){
+  picking = active;
+  trackCorner = null;
+  trackById("btnTrack").textContent = active ? "取消选取模板" : "选取机械手模板";
+  trackById("btnTrack").setAttribute("aria-expanded", String(active));
+  trackById("track-point").hidden = !active;
+  trackById("view").style.cursor = active ? "crosshair" : "";
+  trackById("track-outline").hidden = true;
+}
+function endTrackPick(message){
+  const returnFocus = trackById("track-point").contains(document.activeElement);
+  setTrackPick(false);
+  if (returnFocus) trackById("btnTrack").focus();
+  trackById("track-status").textContent = message;
+}
+function trackRectMode(){ return trackById("track-mode").value === "rect"; }
+function trackGeometry(){
+  const img = trackById("view"), r = img.getBoundingClientRect();
+  const scale = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
+  return {scale, left:r.left + (r.width - img.naturalWidth * scale) / 2,
+          top:r.top + (r.height - img.naturalHeight * scale) / 2};
+}
+function trackPoint(clientX, clientY){
+  const g = trackGeometry();
+  return {x:(clientX - g.left) / g.scale, y:(clientY - g.top) / g.scale};
+}
+function trackBox(x, y, w, h){
+  const img = trackById("view");
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0 || x >= img.naturalWidth || y >= img.naturalHeight)
+    throw new Error("坐标不在画面内，请重新选择。");
+  if (!trackRectMode()){
+    const s = img.naturalWidth / 640;
+    w = Math.round(140 * s); h = Math.round(110 * s);
+    x -= 70 * s; y -= 55 * s;
+    // 与服务端模板裁剪规则一致。
+    w = Math.max(16, Math.min(w, img.naturalWidth - 1));
+    h = Math.max(16, Math.min(h, img.naturalHeight - 1));
+    x = Math.max(0, Math.min(Math.round(x), img.naturalWidth - w));
+    y = Math.max(0, Math.min(Math.round(y), img.naturalHeight - h));
+  }
+  const box = {x, y, w, h};
+  if (![x,y,w,h].every(Number.isInteger) || box.w < 16 || box.h < 16 ||
+      box.w >= img.naturalWidth || box.h >= img.naturalHeight ||
+      box.x + box.w > img.naturalWidth || box.y + box.h > img.naturalHeight)
+    throw new Error("请输入整数像素：宽高各至少 16，且各小于画面宽高，矩形不得超出画面。");
+  return box;
+}
+function readTrackBox(){
+  return trackBox(...trackInputs.map(id => trackById(id).valueAsNumber));
+}
+function previewTrack(){
+  const outline = trackById("track-outline");
+  outline.hidden = true;
+  if (!picking) return;
+  try{
+    const b = readTrackBox(), g = trackGeometry(), stage = trackById("stage").getBoundingClientRect();
+    Object.assign(outline.style, {left:(g.left - stage.left + b.x * g.scale)+"px",
+      top:(g.top - stage.top + b.y * g.scale)+"px", width:b.w * g.scale+"px", height:b.h * g.scale+"px"});
+    outline.hidden = false;
+  }catch(e){}
+}
+function changeTrackMode(){
+  trackCorner = null;
+  const rect = trackRectMode();
+  trackById("track-size").hidden = !rect;
+  trackById("track-x-label").textContent = rect ? "左上角横向像素" : "掌心横向像素";
+  trackById("track-y-label").textContent = rect ? "左上角纵向像素" : "掌心纵向像素";
+  trackById("track-confirm").textContent = rect ? "确认矩形模板" : "确认掌心";
+  const img = trackById("view");
+  const step = rect ? "矩形框选第 1/2 步，请点第一个对角，或直接填写矩形坐标和宽高。" :
+                      "点画面里的掌心，或输入掌心像素。按 Enter 确认，Esc 取消。";
+  trackById("track-status").textContent = `当前画面 ${img.naturalWidth}×${img.naturalHeight} 像素。${step}`;
+  previewTrack();
+}
 async function pickTrack(){
-  if (!streaming){ log("<i>先打开摄像头</i>"); return; }
-  picking = !picking;
-  const btn = document.getElementById("btnTrack");
-  btn.textContent = picking ? "点画面里的手掌…（再点此取消）" : "框住机械手（点手掌）";
-  document.getElementById("view").style.cursor = picking ? "crosshair" : "";
+  const hint = trackById("track-status"), img = trackById("view");
+  if (trackBusy) return;
+  if (picking){
+    endTrackPick("已取消选取，模板未提交。");
+    return;
+  }
+  if (!streaming || !img.naturalWidth){ hint.textContent = "请先打开摄像头并等待画面。"; return; }
+  setTrackPick(true);
+  trackById("track-x").value = Math.floor(img.naturalWidth / 2);
+  trackById("track-y").value = Math.floor(img.naturalHeight / 2);
+  trackById("track-w").value = Math.min(140, img.naturalWidth - 1);
+  trackById("track-h").value = Math.min(110, img.naturalHeight - 1);
+  changeTrackMode();
+  trackById("track-mode").focus();
+}
+async function submitTrack(){
+  const hint = trackById("track-status");
+  if (!picking || !streaming || trackBusy) return;
+  let box;
+  try{ box = readTrackBox(); }catch(e){ hint.textContent = e.message; return; }
+  trackBusy = true;
+  trackById("btnTrack").setAttribute("aria-disabled", "true");
+  trackById("btnRecog").disabled = true;
+  trackById("track-point").setAttribute("aria-busy", "true");
+  // 保留键盘焦点；事件中的 trackBusy 闸门防止重复提交。
+  trackById("track-confirm").setAttribute("aria-disabled", "true");
+  hint.textContent = "正在保存模板（1/2）…";
+  try{
+    const j = await api("/camera/track", box);
+    if (!j.ok) throw new Error(`保存模板失败：${j.error || "原因未知"}`);
+    // 关闭/重连画面会取消当前选取，旧请求不能继续开启识别。
+    if (!picking || !streaming) return;
+    hint.textContent = "模板已保存，正在开启跟踪（2/2）…";
+    const k = await api("/camera/detect", {enable:true, mode:"robot", every:3});
+    if (!picking || !streaming) return;
+    if (!k.ok) throw new Error(`模板已保存，开启跟踪失败：${k.error || "原因未知"}`);
+    endTrackPick("正在跟踪机械手。");
+    log("已框住机械手模板 " + (j.rect || [box.x, box.y, box.w, box.h]).map(Number).join(", "));
+  }catch(e){
+    if (picking && streaming) hint.textContent = `提交未完成：${e.message || "请求失败"}。选区已保留，可重试或按 Esc 取消。`;
+  }finally{
+    trackBusy = false;
+    trackById("btnTrack").removeAttribute("aria-disabled");
+    trackById("btnRecog").disabled = false;
+    trackById("track-point").removeAttribute("aria-busy");
+    trackById("track-confirm").removeAttribute("aria-disabled");
+  }
 }
 document.addEventListener("DOMContentLoaded", () => {
-  const img = document.getElementById("view");
-  img.addEventListener("click", async (ev) => {
-    if (!picking) return;
-    picking = false;
-    document.getElementById("btnTrack").textContent = "框住机械手（点手掌）";
-    img.style.cursor = "";
-    // 画面是 object-fit:contain，先换算回原始像素坐标
-    const r = img.getBoundingClientRect();
-    const scale = Math.min(r.width / img.naturalWidth, r.height / img.naturalHeight);
-    const offX = r.left + (r.width - img.naturalWidth * scale) / 2;
-    const offY = r.top + (r.height - img.naturalHeight * scale) / 2;
-    const x = (ev.clientX - offX) / scale;
-    const y = (ev.clientY - offY) / scale;
-    // 手掌模板：140×110，按当前分辨率缩放
-    const s = (img.naturalWidth || 640) / 640;
-    const box = {x: Math.round(x - 70 * s), y: Math.round(y - 55 * s),
-                 w: Math.round(140 * s), h: Math.round(110 * s)};
-    const j = await api("/camera/track", box);
-    if (!j.ok){ log(`<i>✗ 标定失败：${j.error}</i>`); return; }
-    const k = await api("/camera/detect", {enable: true, mode: "robot", every: 3});
-    if (!k.ok){ log(`<i>✗ 开启跟踪失败：${k.error}</i>`); return; }
-    log(`<b>✓ 已框住机械手</b> 模板 ${j.rect[2]}×${j.rect[3]} @ (${j.rect[0]}, ${j.rect[1]})`);
-    document.getElementById("recogHint").textContent = "模板跟踪中";
+  const img = trackById("view");
+  img.addEventListener("click", ev => {
+    if (!picking || trackBusy || !img.naturalWidth) return;
+    const p = trackPoint(ev.clientX, ev.clientY);
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y) || p.x < 0 || p.y < 0 || p.x >= img.naturalWidth || p.y >= img.naturalHeight){
+      trackById("track-status").textContent = "请点画面内的模板位置。"; return;
+    }
+    if (trackRectMode()){
+      if (!trackCorner){
+        trackCorner = p;
+        trackById("track-status").textContent = "矩形框选第 2/2 步，请点另一个对角。按 Esc 取消。";
+        return;
+      }
+      const x = Math.round(Math.min(trackCorner.x, p.x));
+      const y = Math.round(Math.min(trackCorner.y, p.y));
+      trackById("track-x").value = x;
+      trackById("track-y").value = y;
+      trackById("track-w").value = Math.round(Math.max(trackCorner.x, p.x)) - x;
+      trackById("track-h").value = Math.round(Math.max(trackCorner.y, p.y)) - y;
+      trackCorner = null;
+      try{
+        readTrackBox();
+        trackById("track-status").textContent = "矩形已选好，可调整坐标和宽高，再确认提交。";
+      }catch(e){ trackById("track-status").textContent = `${e.message} 可调整输入或重新点选两个对角。`; }
+      previewTrack();
+      trackById("track-confirm").focus();
+    }else{
+      trackById("track-x").value = p.x;
+      trackById("track-y").value = p.y;
+      submitTrack();
+    }
   });
+  trackById("track-mode").addEventListener("change", changeTrackMode);
+  for (const id of trackInputs)
+    trackById(id).addEventListener("input", () => { trackCorner = null; previewTrack(); });
+  trackById("track-confirm").addEventListener("click", submitTrack);
+  trackById("track-point").addEventListener("keydown", ev => {
+    if (ev.key !== "Enter" || ev.isComposing || ev.target.tagName !== "INPUT") return;
+    ev.preventDefault(); submitTrack();
+  });
+  document.addEventListener("keydown", ev => {
+    if (ev.key !== "Escape" || !picking || trackBusy) return;
+    ev.preventDefault(); pickTrack();
+  });
+  window.addEventListener("resize", previewTrack);
 });
 
 async function toggleRecog(){
   const on = document.getElementById("btnRecog").dataset.on === "1";
   const j = await api("/camera/detect", {enable: !on, mode: "hand"});
   if (!j.ok){ document.getElementById("recogHint").textContent = j.error || "识别不可用"; return; }
+  if (!picking) trackById("track-status").textContent = "";
   const on2 = !on;
   const btn = document.getElementById("btnRecog");
   btn.dataset.on = on2 ? "1" : "0";
-  btn.textContent = on2 ? "关识别" : "开识别（MediaPipe 人手）";
+  btn.textContent = on2 ? "停止识别" : "开始识别人手";
   document.getElementById("recogHint").textContent = on2 ? (j.recognizer && j.recognizer.name || "") : "";
   if (!on2) document.getElementById("flexBox").innerHTML = "";
 }
@@ -333,7 +492,7 @@ async function poll(){
     const j = await api("/camera/state");
     const running = !!j.running;
     document.getElementById("live").className = "badge " + (running ? "on" : "off");
-    document.getElementById("live").textContent = running ? "直播中" : "未连接";
+    document.getElementById("live").textContent = running ? "摄像头已打开" : "未连接";
     document.getElementById("res").textContent = running ? `${j.width}×${j.height}` : "-";
     document.getElementById("fps").textContent = running ? `${j.fps} fps` : "-";
     document.getElementById("sBackend").textContent = `${j.config.backend} #${j.config.index}`;
@@ -351,7 +510,7 @@ async function poll(){
     badge.textContent = enabled ? `识别中 · ${rec.detect_ms||0} ms` : "识别未开";
     const btn = document.getElementById("btnRecog");
     btn.dataset.on = enabled ? "1" : "0";
-    btn.textContent = enabled ? "关识别" : "开识别（MediaPipe 手部）";
+    btn.textContent = enabled ? "停止识别" : "开始识别人手";
     if (enabled && rec.result) renderResult(rec.result);
   }catch(e){
     document.getElementById("live").className = "badge err";
@@ -489,14 +648,14 @@ async function boot(){
   document.getElementById("size").value = `${cfg.width}x${cfg.height}`;
   const j = await api("/camera/state");
   if (!j.cv2){
-    document.getElementById("hint").textContent = "没装 opencv，只能列设备";
+    document.getElementById("hint").textContent = "缺少 OpenCV，只能列出设备。";
   }
   await scan();
   await loadMics();
   setInterval(micPoll, 300);
   if (j.running){ syncControls(j); startView(); log(`摄像头已在运行，接管画面（${j.config.backend} #${j.config.index} ${j.width}×${j.height}）`); }
   else if (cfg.saved){ openCam(); }
-  else { document.getElementById("hint").textContent = "选好设备后点「打开」"; }
+  else { document.getElementById("hint").textContent = "选好设备后点「打开摄像头」。"; }
   poll(); timer = setInterval(poll, 900);
 }
 boot();

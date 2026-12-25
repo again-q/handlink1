@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,7 +45,9 @@ def _body(src: str, name: str) -> str:
     i = src.find(key)
     if i < 0:
         raise AssertionError("页面里找不到 function %s" % name)
-    j = src.find("{", i)
+    if src[i - 6:i] == "async ":
+        i -= 6
+    j = re.search(r"\)\s*\{", src[i:]).end() + i - 1
     depth = 0
     for k in range(j, len(src)):
         ch = src[k]
@@ -231,6 +234,121 @@ class TestPlaybackLoop(unittest.TestCase):
         self.assertLessEqual(d["maxQueued"], 1,
                              "同一时刻有 %d 条播放循环在跑（旧循环没退场）" % d["maxQueued"])
         self.assertGreater(d["repeatEnd"], 95.0, "最后一次播放没走到终点")
+
+
+@unittest.skipUnless(_find_node(), "没有 node")
+class TestWorkbenchRequests(TestPlaybackLoop):
+    # 共用 Node 离线执行器；只注册额外用例，不重复播放测试。
+    test_single_pass_is_monotonic = test_playback_leaves_follow_mode = None
+    test_resume_keeps_progress = test_repeated_play_has_no_ghost_loop = None
+
+    def test_writing_plan_uses_correct_endpoint_and_invalidates(self):
+        src = armview.HTML
+        self.js = r'''
+const assert = (ok, label) => { if (!ok) throw new Error(label); };
+const els = new Map();
+const $ = id => { if (!els.has(id)) els.set(id, { value: '', checked: false, style: {} }); return els.get(id); };
+const PAD = { revision: 0 };
+const WIZ = {};
+const SIM_MODE = false;
+let stopVersion = 0;
+let guard = async () => true;
+const askReal = () => guard();
+const calls = [];
+const step = { joints: [0,0,0,0,0,0] };
+const planResponse = { ok: true, preview_token: 'preview-from-service', steps: [step],
+  report: { n_strokes: 1 }, config: { hand: { enabled: false } } };
+let reply;
+const jpost = (path, body) => { calls.push([path, body]); return reply || Promise.resolve(planResponse); };
+const fetch = async (path, opts) => {
+  calls.push([path, JSON.parse(opts.body)]);
+  return { ok: true, json: async () => ({ ok: true, moved: true }) };
+};
+const apiFetch = (...args) => fetch(...args);
+const syncDock = () => {}, wizRender = () => {}, setDockRes = () => {}, setDockProg = () => {},
+      setStep = () => {}, selectTarget = () => {}, padShowPhysics = () => {}, poll = () => {},
+      padShowTip = () => {}, stopTrace = () => {}, padClearTip = () => {}, padTraceTo = () => {},
+      padShowPen = () => {}, poseOf = () => [], linkFrames = () => [], reportTargetIssue = () => {};
+$('txtHanzi').value = '永'; $('numGap').value = '0'; $('numEm').value = '100';
+$('selHandPose').value = 'fist'; $('cbHome').checked = true;
+''' + '\n'.join(_body(src, n) for n in ('padDropPlan', 'writingInput', 'previewWriting', 'padSend')) + r'''
+await previewWriting('text', null);
+assert(PAD.plan.kind === 'text', 'text plan');
+await padSend(false);
+assert(calls[0][0] === '/arm/text' && calls[0][1].apply === false, 'preview endpoint');
+assert(calls[1][0] === '/arm/text' && calls[1][1].apply === true, 'execute endpoint');
+const { force, preview_token, ...execution } = calls[1][1];
+assert(preview_token === planResponse.preview_token, 'approved preview token is submitted unchanged');
+assert(execution.speed === calls[0][1].speed, 'speed matches approved preview');
+assert(execution.config.hand_home_enabled === false, 'preserve preview hand action policy');
+const { hand_home_enabled, ...config } = execution.config;
+assert(JSON.stringify({...execution, config, apply: false}) === JSON.stringify(calls[0][1]), 'same preview inputs');
+assert(execution.gap_mm === 0 && execution.config.home_enabled && !('seed' in execution), 'contract');
+const strokes = [[[0.1,0.1],[0.5,0.5]]];
+await previewWriting('trace', strokes);
+await padSend(false);
+assert(calls[3][0] === '/arm/trace' && calls[3][1].apply && calls[3][1].strokes.length === 1, 'draw execute');
+assert(calls[3][1].preview_token === planResponse.preview_token, 'drawing sends preview token');
+let resolve;
+reply = new Promise(r => { resolve = r; });
+const pending = previewWriting('text', null);
+padDropPlan(); // input / drawing invalidates even if a response is still in flight
+resolve(planResponse);
+await pending;
+await padSend(false);
+assert(!PAD.plan && calls.length === 5, 'stale preview revived');
+reply = null;
+await previewWriting('text', null);
+guard = async () => { padDropPlan(); return true; };
+await padSend(false);
+assert(calls.length === 6, 'submit after editing during state check');
+console.log('{}');
+'''
+        self._run()
+
+    def test_source_gate_and_stop_response(self):
+        src = armview.HTML
+        self.js = r'''
+const assert = (ok, label) => { if (!ok) throw new Error(label); };
+let SIM_MODE = true, simTransition = '', stopBusy = false, stopVersion = 0;
+let simSession = {epoch: 'unit'};
+const apiFetch = (...args) => fetch(...args);
+let lastConfirmedArmSim = true, checkedPath = null, ACT_PREVIEW = false;
+const REC = {};
+const armBusy = true, dockBusy = true;
+const nodes = {};
+const $ = id => nodes[id] ||= {};
+const syncDock = () => {}, updateEnableUI = () => {}, poll = () => {}, padDropPlan = () => {};
+let posts = 0, reject = true, why = '';
+const fetch = async (url, opts) => {
+  assert(url === '/arm/stop' && opts.method === 'POST', 'wrong stop endpoint');
+  posts++;
+  return { ok: !reject, json: async () => ({ ok: !reject, error: '控制器拒绝' }) };
+};
+const reportTargetIssue = msg => { why = msg; };
+const good = { sim: true, online: true, pose_source: 'robot', enabled: true, hand: { source: '总线 /state（sim）' } };
+let snapshot = good;
+const readArmStatus = async () => snapshot;
+const confirm = () => { throw new Error('sim should not need real confirmation'); };
+''' + '\n'.join(_body(src, n) for n in ('sayChanged', 'handSource', 'targetIssue', 'askReal', 'stopArmMotion')) + r'''
+assert(await askReal('tip'), 'sim blocked despite matching state');
+snapshot = { ...good, sim: false };
+assert(!await askReal('tip') && why.includes('不在拟真'), 'real accepted from sim');
+snapshot = { ...good, hand: { source: '总线 /state（can）' } };
+assert(!await askReal('tip', null, {hand:true}) && why.includes('CAN'), 'wrong hand');
+snapshot = { ...good, online:false };
+assert(!await askReal('tip'), 'stale arm accepted');
+await stopArmMotion();
+assert(posts === 1 && $('stopStatus').textContent.includes('控制器拒绝'), 'busy stop or error ignored');
+reject = false;
+await stopArmMotion();
+assert(posts === 2 && $('stopStatus').textContent.includes('是否停稳须核对'), 'false stop confirmation');
+lastConfirmedArmSim = false;
+await stopArmMotion();
+assert(posts === 2, 'stop from wrong workbench');
+console.log('{}');
+'''
+        self._run()
 
 
 if __name__ == "__main__":

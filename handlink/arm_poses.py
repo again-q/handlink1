@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import kin
+from .config_scope import scoped_path
 
 #: 默认存档位置（包内 ``config/``，和 scan.json 放一起）
 DEFAULT_PATH = Path(__file__).resolve().parent / "config" / "arm_poses.json"
@@ -66,7 +67,8 @@ class PoseStore:
     """一组「机械臂姿态」，落盘成一个 JSON 文件。线程安全（HTTP 是多线程的）。"""
 
     def __init__(self, path: Optional[Path] = None) -> None:
-        self.path = Path(path or os.environ.get(ENV_PATH) or DEFAULT_PATH)
+        self.path = (scoped_path("arm_poses.json", atomic=True)
+                     or Path(path or os.environ.get(ENV_PATH) or DEFAULT_PATH))
         self._lock = threading.RLock()
         self._poses: Dict[str, Dict[str, Any]] = {}
         self._load()

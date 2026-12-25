@@ -30,7 +30,12 @@ class FakeDobot(threading.Thread):
         self._stop = threading.Event()
 
     def run(self) -> None:
-        conn, _ = self._srv.accept()
+        try:
+            conn, _ = self._srv.accept()
+        except OSError:
+            if not self._stop.is_set():
+                raise
+            return
         f = conn.makefile("rwb")
         try:
             while not self._stop.is_set():
@@ -43,8 +48,9 @@ class FakeDobot(threading.Thread):
                 f.flush()
         finally:
             try:
-                conn.close()
+                f.close()
             finally:
+                conn.close()
                 self._srv.close()
 
     def reply(self, cmd: str) -> str:

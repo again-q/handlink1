@@ -568,7 +568,7 @@ function publicStatus(st) {
 
 const ALLOW_GET = new Set(['/state', '/health', '/hand/status', '/actions', '/points', '/tracks',
   '/record/stats', '/limits', '/glove/state', '/glove/limits'])
-const ALLOW_POST = new Set(['/pose', '/point', '/track', '/action', '/stop', '/hand/attach',
+const ALLOW_POST = new Set(['/pose', '/point', '/track', '/action', '/stop', '/hand/attach', '/hand/resume',
   '/record/start', '/record/stop', '/ai',
   '/glove/start', '/glove/stop', '/glove/mode', '/glove/toggle', '/glove/zero', '/glove/gain'])
 

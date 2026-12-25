@@ -26,9 +26,10 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 from . import kin
+from .config_scope import scoped_path
 
 Point = Tuple[float, float]
 
@@ -377,10 +378,15 @@ PARAM_BY_KEY: Dict[str, Dict[str, Any]] = {s["key"]: s for s in PARAM_SPECS}
 READONLY_KEYS = ("region_width_mm", "region_depth_mm")
 
 
-def config_path() -> Path:
-    """参数文件在哪：``HANDLINK_TRACE_CONFIG`` 或包内 ``config/trace.json``。"""
+def config_path(path: Optional[Union[str, Path]] = None) -> Path:
+    """参数文件：拟真隔离目录，或 HANDLINK_TRACE_CONFIG / 包内配置。"""
     import os
 
+    isolated = scoped_path("trace.json", atomic=True)
+    if isolated is not None:
+        return isolated
+    if path is not None:
+        return Path(path)
     env = os.environ.get(ENV_CONFIG)
     if env:
         return Path(env)
@@ -399,7 +405,7 @@ def save_config(updates: Dict[str, Any], path: Optional[Path] = None) -> TraceCo
     """
     import json
 
-    target = Path(path) if path is not None else config_path()
+    target = config_path(path)
     current = config_from_env(str(target) if path is not None else None)
     merged: Dict[str, Any] = {}
     for key, value in (updates or {}).items():
@@ -443,14 +449,14 @@ def _jsonable(value: Any) -> Any:
 def config_from_env(path: Optional[str] = None) -> TraceConfig:
     """读 JSON 覆盖 DEFAULT；文件不在或字段不认识就保持默认。
 
-    **没给 path 时读的就是 config_path()**（环境变量优先，否则包内 trace.json）。
+    拟真 scope 优先；否则没给 path 时读 config_path()（环境变量或包内配置）。
     这里以前是「只有设了环境变量才读文件」，于是界面上点「保存」、返回里显示的
     也是新值，但**规划用的还是 DEFAULT**——参数根本没生效。教完工作区却写不出
     纸上是这个原因之一。
     """
     import json
 
-    target = str(path) if path else str(config_path())
+    target = config_path(path or None)
     if not target:
         return DEFAULT
     try:
@@ -985,6 +991,10 @@ def trace_strokes_to_joints(strokes: Sequence[Sequence[Sequence[float]]],
             if lead_pt is not None:
                 pts.append(lead_pt); zs.append(z_at(touch_s))
                 kinds.append(KIND_LEAD); stroke_of.append(idx)
+        # With a lead-in, touchdown is outside the stroke. Keep the original
+        # start as the next target instead of jumping straight to sample 1.
+        # Without a lift, there was no touchdown sample at writing height.
+        if n == 0 or lead_pt is not None or lifts <= 0:
             pts.append(first); zs.append(z_at(0.0))
             kinds.append(KIND_WRITE); stroke_of.append(idx)
         for i in range(1, len(paper)):

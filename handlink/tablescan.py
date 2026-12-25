@@ -60,6 +60,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from .camera import HAS_CV2, cv2
+from .config_scope import scoped_path
 
 try:                                        # 常规路径
     import numpy as np  # type: ignore
@@ -245,8 +246,9 @@ class TableScan:
     def __init__(self, scene, path: Optional[Path] = None,
                  bg_path: Optional[Path] = None) -> None:
         self.scene = scene
-        self.cfg_path = Path(path) if path else _CFG_PATH
-        self.bg_path = Path(bg_path) if bg_path else self.cfg_path.parent / _BG_NAME
+        self.cfg_path = scoped_path("scan.json") or (Path(path) if path else _CFG_PATH)
+        self.bg_path = (scoped_path(_BG_NAME)
+                        or (Path(bg_path) if bg_path else self.cfg_path.parent / _BG_NAME))
         self.enabled = False
         self.captured = 0.0
         self.bg = None                       # BGR ndarray

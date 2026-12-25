@@ -37,6 +37,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence
 
 from . import kin
+from .config_scope import scoped_path
 
 #: 默认存档位置（包内 ``config/``，和 arm_poses.json 放一起）
 DEFAULT_PATH = Path(__file__).resolve().parent / "config" / "arm_actions.json"
@@ -97,7 +98,8 @@ class ActionStore:
     """一组「录制的组动作」，落盘成一个 JSON。HTTP 是多线程的，所以加锁。"""
 
     def __init__(self, path: Optional[Path] = None) -> None:
-        self.path = Path(path or os.environ.get(ENV_PATH) or DEFAULT_PATH)
+        self.path = (scoped_path("arm_actions.json", atomic=True)
+                     or Path(path or os.environ.get(ENV_PATH) or DEFAULT_PATH))
         self._lock = threading.RLock()
         self._actions: Dict[str, Dict[str, Any]] = {}
         self._load()

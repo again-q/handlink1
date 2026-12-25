@@ -44,6 +44,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import cell as cell_mod
 from . import boxcv
+from .config_scope import scoped_path
 
 # numpy 可能装在 .tmp/pylibs（camera.load_cv2 会处理），所以不能假定 import 成功。
 np = None
@@ -303,7 +304,7 @@ class Scene:
     """标定状态 + 物体表。服务里只有一个实例，网页和脚本读同一份。"""
 
     def __init__(self, path: Optional[Path] = None) -> None:
-        self.path = Path(path) if path else _SETTINGS_PATH
+        self.path = scoped_path("scene.json") or (Path(path) if path else _SETTINGS_PATH)
         self.H: Optional[List[List[float]]] = None      # 像素 → 基座
         self.Hinv: Optional[List[List[float]]] = None   # 基座 → 像素
         self.calib: Dict[str, Any] = {}

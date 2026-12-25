@@ -8,13 +8,20 @@
 from __future__ import annotations
 
 import argparse
+import copy
 import dataclasses
+import hashlib
+import hmac
 import json
 import math
 import os
 import re
+import shutil
+import tempfile
 import threading
 import time
+import uuid
+from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -35,11 +42,14 @@ from . import cable as cable_mod
 from . import cell as cell_mod
 from . import cubecv
 from . import cubeui
+from . import experiment
+from .config_scope import config_scope
 from . import glove as glove_mod
 from . import kin
 from . import poses as poses_mod
 from . import recorder as rec_mod
 from . import scene as scene_mod
+from . import simview
 from . import hanzi, pengrip, skills, spec, store, tablescan, teach as teach_mod, trace2d, webui
 
 # 物理仿真（Tier 2）：handlink/physsim.py 是**可选**模块——没有 arm64 Python +
@@ -59,6 +69,25 @@ PHYSSIM_INSTALL_HINT = (
 )
 
 
+class _SimDirectory:
+    """Private random directory; on Windows inherit the per-user temp ACL."""
+
+    def __init__(self, prefix: str) -> None:
+        self.path = Path(tempfile.gettempdir()) / (prefix + uuid.uuid4().hex)
+        # Python 3.13's special Windows 0700 ACL can exclude restricted tokens.
+        self.path.mkdir(mode=0o777 if os.name == "nt" else 0o700)
+        self.name = str(self.path)
+
+    def __enter__(self) -> str:
+        return self.name
+
+    def __exit__(self, *_exc: object) -> None:
+        self.cleanup()
+
+    def cleanup(self) -> None:
+        shutil.rmtree(self.path)
+
+
 def physsim_install_hint() -> str:
     """缺 mujoco 时那一行指引：physsim 模块自带的优先，没有就用本文件的兜底。"""
     return str(getattr(physsim_mod, "INSTALL_HINT", "") or PHYSSIM_INSTALL_HINT)
@@ -69,12 +98,28 @@ def physsim_install_hint() -> str:
 DEFAULT_PORT = 8766
 
 
+@dataclasses.dataclass
+class _TraceJob:
+    id: str
+    feed: Any
+    endpoint: Tuple[Optional[str], int]
+    cancelled: threading.Event = dataclasses.field(default_factory=threading.Event)
+
+
 class App:
     """服务状态与业务动作。"""
 
     def __init__(self, hand_bus: bus_mod.HandBus, root: Optional[Path] = None,
                  points_dir: Optional[Path] = None, workdir: Optional[Path] = None,
-                 physics_sim: bool = False) -> None:
+                 physics_sim: bool = False, sim_only: bool = False) -> None:
+        if sim_only and type(hand_bus) is not bus_mod.SimBus:
+            raise ValueError("独立拟真实例只接受模拟手")
+        self.sim_only = sim_only
+        self._sim_guard = threading.RLock()
+        self._sim_child: Optional[App] = None
+        self._sim_tmp: Optional[_SimDirectory] = None
+        self._sim_epoch: Optional[str] = None
+        self._sim_active = 0
         self.bus = hand_bus
         #: --sim-physics：允许 /arm/trace 的 sim=physics（只做物理回放，不下发真机）
         self.physics_sim = bool(physics_sim)
@@ -83,7 +128,8 @@ class App:
         self.workdir = Path(workdir) if workdir else Path.cwd()
         self.lock = threading.RLock()
         self.camera = cam_mod.Camera()
-        self.cube = cubecv.shared()          # 魔方视觉：和 /camera 的识别器共用
+        # 拟真不访问实体识别器；它的 HTTP 白名单也不开放采集接口。
+        self.cube = None if sim_only else cubecv.shared()
         # 相机实时环境：桌面平面标定 + 物体表（见 scene.py）。后台线程懒启动，
         # 只有真的开过相机/读过 /scene/state 才跑，测试里不会凭空起线程。
         self.scene = scene_mod.Scene()
@@ -96,6 +142,7 @@ class App:
         self.sampler: Optional[rec_mod.Sampler] = None
         self.player_thread: Optional[threading.Thread] = None
         self.stop_event = threading.Event()
+        self._hand_generation = 0
         self.last_reason = ""
         self.last_action_error = ""
         self.started_at = time.time()
@@ -106,11 +153,18 @@ class App:
         #: --sim-arm：进程内虚拟 Nova 5（armsim.py），跑真 29999/30004 协议
         self.arm_sim: Optional[Any] = None
         self.arm_error = ""
+        # 拟真环境**常驻**（2026-12-11）：一个常驻 VirtualDobot，懒启动、
+        # 起一次在整个服务生命周期里都活着。它平时不碰主臂通路；进「拟真页」
+        # 才把它接到主臂通路上调试，退出时主臂通路还给真机。
+        self.resident_sim: Optional[Any] = None
+        #: 进拟真前连过的真机 IP：退出拟真时自动接回这个
+        self.real_arm_ip: Optional[str] = None
         self.arm_sim_joints: List[float] = [0.0] * 6
         # 使能/下使能要开 29999 的短连接，串行化，避免两个请求同时抢控制权
         self._arm_lock = threading.Lock()
         # 手势/笔尖/工作区：这三个是**标定**出来的，不是配出来的（见 pengrip.py、teach.py）
         self._teach: Dict[str, Any] = teach_mod.empty_session_two()
+        self._sim_corner_target: Optional[Tuple[Any, str, List[float]]] = None
         self._arm_dragging = False
         # 手腕走线防缠：J4/J6 的累计扭转和等效角选择（见 cable.py）
         self.cable = cable_mod.TwistGuard()
@@ -130,7 +184,34 @@ class App:
         # 停止标记：/arm/stop 置位，分段落的下发在每段之间检查，避免「停了一段
         # 又自己接着走下一段」。
         self._arm_stop = threading.Event()
+        self._dispatch_lock = threading.RLock()
+        self._trace_job: Optional[_TraceJob] = None
+        self._trace_signing_key = os.urandom(32)
+        self._stopping_arm = False
+        self._device_request_active = False
+        self._device_job: Optional[_TraceJob] = None
+        self._request_motion = threading.local()
         self._hand_seen_at: Optional[float] = None
+        self.experiment = experiment.Recorder(self.workdir / experiment.ROOT,
+                                              self._experiment_config, self._experiment_devices)
+
+    def _experiment_config(self):
+        result = dict(sim_only=self.sim_only, arm_ip=self.arm_ip, arm_attached=self.arm_feed is not None,
+                      arm_sim=self.arm_sim is not None, hand=self.bus.name, teaching=copy.deepcopy(self._teach))
+        for key, load in [('trace', trace2d.config_from_env), ('area', teach_mod.load), ('grip', pengrip.load)]:
+            try:
+                result[key] = dataclasses.asdict(load())
+            except Exception as exc:
+                result[key] = {'error': str(exc)}
+        return result
+
+    def _experiment_devices(self):
+        # Only cached observations. No device opening, additional connection or camera frames.
+        feed = self.arm_feed
+        return dict(hand=self.bus.snapshot(), glove=self.glove.state() if self.glove.running else None,
+                    camera_running=self.camera.running, arm_age_s=feed.age() if feed else None,
+                    arm_bad_frames=feed.bad_frames if feed else None,
+                    arm_ip=self.arm_ip, arm_sim=self.arm_sim is not None)
 
     # -- 指令 -------------------------------------------------------------
     def apply(self, pose: spec.Pose, reason: str = "",
@@ -146,8 +227,12 @@ class App:
         if spec.has_errors(issues):
             return {"ok": False, "error": "安全检查未通过", "issues": issues}
         with self.lock:
+            if self.stop_event.is_set():
+                return {"ok": False, "error": "手部动作已停止，请先明确恢复控制"}
             subset = {mid: pose[mid] for mid in only if mid in pose} if only else pose
+            self.experiment.event('hand.command', pose=subset, reason=reason, bus=self.bus.name)
             result = self.bus.apply(subset, reason=reason)
+            self.experiment.event('hand.result', result=result)
             self.last_reason = reason
             if self.data_rec and self.data_rec.open:
                 self.data_rec.cmd(pose, reason)
@@ -158,7 +243,18 @@ class App:
         pose = store.load_point(path)
         return self.apply(pose, reason=reason or f"point:{name}")
 
+    def _start_hand_player(self, run, name: str, generation: int) -> Optional[Dict[str, Any]]:
+        with self.lock:
+            if self.stop_event.is_set() or generation != self._hand_generation:
+                return {"ok": False, "error": "手部任务已取消，请重新选择动作"}
+            if self.player_thread and self.player_thread.is_alive():
+                return {"ok": False, "error": "已有动作在播放，先停止手部动作"}
+            self.player_thread = threading.Thread(target=self.experiment.bind_worker(run), name=name, daemon=True)
+            self.player_thread.start()
+        return None
+
     def play_track(self, name: str, scale: float = 1.0, dry_run: bool = False) -> Dict[str, Any]:
+        generation = self._hand_generation
         path = self.dirs.tracks / f"{name}.txt"
         if not path.is_file():
             return {"ok": False, "error": f"动作不存在: {path}"}
@@ -167,9 +263,18 @@ class App:
         if dry_run:
             return {"ok": True, "dry_run": True, "track": track.as_dict(),
                     "timeline": player.preview(track), "duration_ms": track.duration_ms}
+        app = self
+        class GuardedTrackBus:
+            def apply(self, pose: spec.Pose, reason: str = "") -> Dict[str, Any]:
+                result = app.apply(pose, reason=reason)
+                if not result.get("ok"):
+                    raise RuntimeError(result.get("error") or "手部动作被拒绝")
+                return result
+        player = bus_mod.Player(GuardedTrackBus(), self.dirs.points)
         if self.player_thread and self.player_thread.is_alive():
             return {"ok": False, "error": "已有动作在播放，先 /stop"}
-        self.stop_event.clear()
+        if self.stop_event.is_set():
+            return {"ok": False, "error": "手部动作已停止，请先明确恢复控制"}
         if self.data_rec and self.data_rec.open:
             self.data_rec.event("track_start", name=name, scale=scale)
 
@@ -180,19 +285,50 @@ class App:
                                      and self.data_rec.event("track_step", **s))
                 if self.data_rec and self.data_rec.open:
                     self.data_rec.event("track_done", name=name, **result)
-            finally:
-                self.bus.stop()
+            except RuntimeError as exc:
+                self.last_action_error = str(exc)
 
-        self.player_thread = threading.Thread(target=run, name="track-player", daemon=True)
-        self.player_thread.start()
+        denied = self._start_hand_player(run, "track-player", generation)
+        if denied:
+            return denied
         return {"ok": True, "started": True, "track": track.as_dict(),
                 "duration_ms": track.duration_ms}
 
     def stop(self) -> Dict[str, Any]:
-        self.stop_event.set()
         with self.lock:
+            self._hand_generation += 1
+            self.stop_event.set()
+            self.experiment.event('hand.stop', bus=self.bus.name)
             self.bus.stop()
-        return {"ok": True, "stopped": True}
+        return {"ok": True, "stop_requested": True, "stopped_confirmed": False}
+
+    def guarded_hand(self) -> Any:
+        """Expose the bus to multi-step hand helpers without bypassing stop."""
+        app = self
+        with self.lock:
+            generation, hand = self._hand_generation, self.bus
+
+        class GuardedHand:
+            def state(self) -> Any:
+                return hand.state()
+
+            def apply(self, pose: spec.Pose, reason: str = "") -> Any:
+                with app.lock:
+                    if app.stop_event.is_set() or generation != app._hand_generation or app.bus is not hand:
+                        raise RuntimeError("手部任务已停止或设备已改变")
+                    app.experiment.event('hand.command', pose=pose, reason=reason, bus=hand.name)
+                    result = hand.apply(pose, reason=reason)
+                    app.experiment.event('hand.result', result=result)
+                    return result
+
+        return GuardedHand()
+
+    def resume_hand(self) -> Dict[str, Any]:
+        with self.lock:
+            if self.player_thread and self.player_thread.is_alive():
+                return {"ok": False, "error": "旧动作仍在退出，请稍后重试"}
+            self.stop_event.clear()
+        return {"ok": True, "note": "已恢复手部控制，请重新选择动作"}
 
     # -- 数据手套 ---------------------------------------------------------
     def apply_glove(self, motors: Dict[int, float], speed: float, torque: float) -> Dict[str, Any]:
@@ -214,12 +350,14 @@ class App:
         return min(4.0, delta / 50.0 + 0.35)
 
     def run_action(self, name: str) -> Dict[str, Any]:
+        generation = self._hand_generation
         meta = poses_mod.ACTIONS.get(name)
         if meta is None:
             return {"ok": False, "error": f"没有这个动作组: {name}"}
         if self.player_thread and self.player_thread.is_alive():
             return {"ok": False, "error": "已有动作在播放，先 /stop"}
-        self.stop_event.clear()
+        if self.stop_event.is_set():
+            return {"ok": False, "error": "手部动作已停止，请先明确恢复控制"}
         self.last_action_error = ""
 
         def run() -> None:
@@ -246,8 +384,9 @@ class App:
             finally:
                 pass
 
-        self.player_thread = threading.Thread(target=run, name="action", daemon=True)
-        self.player_thread.start()
+        denied = self._start_hand_player(run, "action", generation)
+        if denied:
+            return denied
         return {"ok": True, "started": True, "action": name,
                 "label": meta["label"], "poses": meta["poses"]}
 
@@ -257,14 +396,23 @@ class App:
 
     def ai_run(self, text: str, dry_run: bool = False, prefer_llm: bool = False,
                speed_scale: float = 1.0) -> Dict[str, Any]:
+        generation = self._hand_generation
         plan = self.ai_plan(text, prefer_llm=prefer_llm)
         base = {"plan": plan.as_dict(), "explain": ai_mod.explain(plan)}
         if dry_run:
             return {"ok": True, "dry_run": True, **base}
         if self.player_thread and self.player_thread.is_alive():
             return {"ok": False, "error": "已有动作在播放，先 /stop", **base}
-        self.stop_event.clear()
-        executor = ai_mod.Executor(self.apply, stop_event=self.stop_event)
+        with self.lock:
+            if self.stop_event.is_set() or generation != self._hand_generation:
+                return {"ok": False, "error": "规划期间手部控制已停止，请重新规划", **base}
+        def apply_current(pose: spec.Pose, reason: str = "") -> Dict[str, Any]:
+            with self.lock:
+                if generation != self._hand_generation:
+                    return {"ok": False, "error": "旧手部任务已取消"}
+                return self.apply(pose, reason=reason)
+
+        executor = ai_mod.Executor(apply_current, stop_event=self.stop_event)
         result = executor.run(plan, speed_scale=speed_scale)
         if self.data_rec and self.data_rec.open:
             self.data_rec.event("ai", text=text, ok=result.get("ok"), steps=len(plan.steps))
@@ -448,49 +596,159 @@ class App:
         ``port`` 是给仿真/测试用的：``--sim-arm`` 会起一个 VirtualDobot 并把它的
         30004 端口传进来，这样三维视图的数据通路和真机**完全同一条**。
         """
+        if self.sim_only and (self.resident_sim is None or ip != "127.0.0.1"
+                              or port != self.resident_sim.feedback_port):
+            self.arm_error = "拟真实例只允许接入自己的回环控制器"
+            return False
         last = ""
         for i in range(max(1, attempts)):
+            feed = arm_feed.Feed(ip, port=port or arm_feed.FEEDBACK_PORT)
+            feed.observer = experiment.FeedObserver(self.experiment, 2 if ip == '127.0.0.1' else 1)
             try:
-                feed = arm_feed.Feed(ip, port=port or arm_feed.FEEDBACK_PORT).open()
+                feed.open()
                 feed.wait_frame(timeout=3.0)
             except arm_feed.FeedbackError as exc:
+                feed.close()
                 last = str(exc)
                 time.sleep(1.0)
                 continue
+            if self.arm_feed is not None:
+                self.arm_feed.close()
             self.arm_feed = feed
             self.arm_ip = ip
             self.arm_port = int(port or arm_feed.FEEDBACK_PORT)
             self.arm_error = ""
+            # 记住最近一次真正接过的**真机** IP（127.0.0.1 是拟真，不算）：
+            # 退出拟真模式时自动接回这里。
+            if ip and ip != "127.0.0.1":
+                self.real_arm_ip = ip
             return True
         self.arm_error = last
         return False
 
+    @classmethod
+    def pure_sim(cls, hand_bus: bus_mod.SimBus, *, physics_sim: bool = False) -> App:
+        tmp = _SimDirectory(prefix="handlink-pure-sim-")
+        root = Path(tmp.name)
+        try:
+            with config_scope(root / "config"):
+                app = cls(hand_bus, root=root / "data", workdir=root,
+                          physics_sim=physics_sim, sim_only=True)
+        except BaseException:
+            tmp.cleanup()
+            raise
+        app.experiment.root = Path.cwd() / experiment.ROOT
+        app._sim_tmp = tmp
+        return app
+
+    def isolated_sim(self, *, create: bool = False) -> Optional[App]:
+        """Called under _sim_guard; the child is never a fallback for the main App."""
+        if self.sim_only:
+            return self
+        if not self._sim_child and create:
+            tmp = _SimDirectory(prefix="handlink-sim-")
+            root = Path(tmp.name)
+            try:
+                with config_scope(root / "config"):
+                    child = App(bus_mod.open_sim(), root=root / "data", workdir=root,
+                                physics_sim=self.physics_sim, sim_only=True)
+            except BaseException:
+                tmp.cleanup()
+                raise
+            child.experiment.root = self.experiment.root
+            self._sim_tmp, self._sim_child = tmp, child
+        return self._sim_child
+
+    def sim_status(self) -> Dict[str, Any]:
+        with self._sim_guard:
+            child = self.isolated_sim()
+            virtual = child.resident_sim if child else None
+            out = {"ok": True, "resident": virtual is not None,
+                   "attached": bool(child and child.arm_sim),
+                   "feedback_fresh": bool(child and child.arm_sim and child._arm_live()),
+                   "api_base": "/sim/api", "epoch": self._sim_epoch,
+                   "debug_url": "/sim/debug"}
+            if virtual:
+                out.update(virtual.state(), ports={"control": virtual.port,
+                                                   "feedback": virtual.feedback_port})
+            else:
+                out["hint"] = "拟真还未启动，可在本页进入。"
+            return out
+
+    def ensure_resident_sim(self, **kwargs: Any) -> Any:
+        """常驻虚拟 Nova 5：懒启动，**整个服务生命周期只起这一个**。
+
+        和 ``--sim-arm`` 的区别：那条路是把拟真接成主臂（服务一启动就接管）；
+        这条只是把虚拟机备好、随时可用——进拟真页（``/sim``）时才接到主臂通路上。
+        起过之后重复调用直接返回同一个实例。
+        """
+        if self.resident_sim is not None:
+            return self.resident_sim
+        from . import armsim
+
+        virtual = armsim.VirtualDobot(**kwargs).start()
+        self.resident_sim = virtual
+        return virtual
+
     def attach_sim_arm(self, **kwargs: Any) -> bool:
-        """起一个进程内虚拟 Nova 5（见 armsim.py），把三维视图接在它上面。
+        """把**常驻**虚拟 Nova 5（见 armsim.py）接到主臂通路上。
 
         为什么走真 socket 而不是直接塞一个 SimArm 对象：``/arm3d`` 的在线模式、
         ``arm_enable``、``arm_action`` 全靠 30004 的 EnableStatus/RobotMode 复核。
         绕过这些判据，仿真就测不出「发完指令状态没变」那类坑。
-        """
-        from . import armsim
 
+        2026-12-11 起：虚拟机是常驻的（:meth:`ensure_resident_sim`），这里只负责
+        「接到主臂通路」，重复调用不重复起虚拟机。
+        """
         if self.arm_sim is not None:
             return True
-        virtual = armsim.VirtualDobot(**kwargs).start()
+        virtual = self.ensure_resident_sim(**kwargs)
+        # 起不来主臂通路时**留着常驻实例**：下次进拟真页直接重试，不用重启服务
         if not self.attach_arm("127.0.0.1", attempts=2, port=virtual.feedback_port):
-            virtual.stop()
             return False
         self.arm_sim = virtual
         self.arm_port = virtual.port
         return True
 
-    def close_arm(self) -> None:
+    def detach_arm(self) -> None:
+        """把主臂通路拆掉（断 30004 反馈、脱离拟真），**但常驻拟真继续活着**。
+
+        退出拟真模式、或者「重新连接真机」之前都用它——拟真是常驻的，
+        不能每次换臂通路就把虚拟机杀掉重来。
+        """
         if self.arm_feed is not None:
+            self.experiment.event('arm.detach', ip=self.arm_ip)
             self.arm_feed.close()
             self.arm_feed = None
-        if self.arm_sim is not None:
-            self.arm_sim.stop()
-            self.arm_sim = None
+        self.arm_sim = None          # 常驻实例还在 resident_sim 里继续跑
+        self.arm_ip = None
+        self._arm_dragging = False   # 拖动示教跟着旧通路一起结束
+
+    def close_arm(self) -> None:
+        """彻底关掉臂通路：断反馈 + **停掉常驻拟真**（服务退出 / 测试收尾用）。"""
+        if self.sim_only:
+            with config_scope(self.workdir / 'config'):
+                self.experiment.close()
+        else:
+            self.experiment.close()
+        with self._sim_guard:
+            if self._sim_child is not None:
+                self._sim_child.close_arm()
+                self._sim_child.bus.close()
+                self._sim_child = None
+            if self._sim_tmp is not None:
+                self._sim_tmp.cleanup()
+                self._sim_tmp = None
+            self._sim_epoch = None
+        self.detach_arm()
+        if self.resident_sim is not None:
+            self.resident_sim.stop()
+            self.resident_sim = None
+
+    def _observed_robot(self, **kwargs):
+        robot = arm_mod.DobotArm(**kwargs)
+        robot.observer = self.experiment
+        return robot
 
     def _robot(self) -> Any:
         """造一个臂客户端。端口跟着 arm_port 走，所以仿真臂和真机是**同一套代码**。
@@ -498,9 +756,15 @@ class App:
         真机走 29999；``--sim-arm`` 时走 VirtualDobot 分配的那个临时端口。
         这样 arm_enable / arm_action / arm_trace 不用写两条分支。
         """
+        job = getattr(self._request_motion, "job", None)
+        if job is not None and job.endpoint[0]:
+            return self._observed_robot(ip=job.endpoint[0], port=job.endpoint[1],
+                                    dispatch_gate=lambda: self._trace_gate(job))
         if self.arm_sim is not None:
-            return arm_mod.DobotArm(ip="127.0.0.1", port=int(self.arm_port))
-        return arm_mod.DobotArm(ip=self.arm_ip or arm_mod.DEFAULT_IP,
+            return self._observed_robot(ip="127.0.0.1", port=int(self.arm_port))
+        if self.sim_only:
+            raise arm_mod.ArmError("拟真未接入，禁止回退到真机控制通路")
+        return self._observed_robot(ip=self.arm_ip or arm_mod.DEFAULT_IP,
                                 port=arm_mod.CONTROL_PORT)
 
     def _arm_live(self) -> bool:
@@ -670,6 +934,155 @@ class App:
                     "mode": after["mode"], "mode_name": after["mode_name"],
                     "enabled": bool(after["enabled"])}
 
+    # -- 拟真自检：标定类流程的「先拟真后真机」闸门 --------------------------
+    def sim_selfcheck(self) -> Dict[str, Any]:
+        """竖直握笔标定全流程在常驻拟真里走一遍（2026-12-11 新规矩）。
+
+        背景：标定类流程以前是做完直接上真机踩坑的（「标定位置时角度不能歪」
+        那次，线上拟真模型根本没跑过它）。新规矩是**先拟真后真机**——这条自检
+        把「使能 → 走到两个角 → 记角（含竖直闸门）→ 两点解工作区 → 参数咬合
+        → 标定种子反解回环」整条链路在拟真里跑绿，真机上的标定才有底气。
+
+        全程**不写盘**：workarea.json 和参数文件都不碰，结果只在内存里。
+        """
+        steps: List[Dict[str, Any]] = []
+        started = time.time()
+
+        def step(name: str, ok: bool, detail: str = "") -> None:
+            steps.append({"step": name, "ok": bool(ok), "detail": detail})
+
+        if self.arm_sim is None:
+            return {"ok": False, "steps": steps,
+                    "error": "拟真还没接到主臂通路：先在拟真页点「进入拟真调试」"}
+        if not self._arm_live():
+            return {"ok": False, "steps": steps,
+                    "error": "拟真反馈口没数据（VirtualDobot 掉了？）"}
+
+        # 1) 使能：走真协议（RequestControl → SpeedFactor → EnableRobot → 复核）
+        out = self.arm_enable(True)
+        step("使能（真协议 + 反馈复核）", bool(out.get("ok")),
+             str(out.get("error") or out.get("note") or ""))
+        if not out.get("ok"):
+            return {"ok": False, "steps": steps, "error": "拟真使能未确认，未移动"}
+
+        # 隔离自检与模拟纸角使用同一个拳握姿态。
+        seed_ref = [float(v) for v in trace2d.DEFAULT.seed_joints]
+        if self.sim_only:
+            seed_ref = kin._ik_once(kin.fk(seed_ref)[:3] + list(teach_mod.SIM_RPY), seed_ref, iters=120)
+            if seed_ref is None:
+                return {"ok": False, "steps": steps, "error": "模拟拳握姿态不可达"}
+        try:
+            robot = self._robot()
+            try:
+                robot.connect()
+                # 自检只验链路不验动力学，用 100% 速度因子少等几秒；
+                # 动力学行为由 faults/拟真实测那批场景负责。
+                robot.speed_factor(100.0)
+                if robot.move_joints(seed_ref, wait=True, timeout=10.0).get("arrived") is not True:
+                    raise arm_mod.ArmError("未确认到达写字姿态")
+            finally:
+                robot.close()
+        except arm_mod.ArmError as exc:
+            return {"ok": False, "steps": steps, "error": "走到写字姿态失败：%s" % exc}
+        time.sleep(0.3)
+        snap = self.arm_feed.snapshot()
+        pose0 = [float(v) for v in snap["ToolVectorActual"]]
+        joints0 = [float(v) for v in snap["QActual"]]
+        tilt0 = teach_mod.upright_deviation_deg(pose0, sim_fist=self.sim_only)
+        step("写字姿态就位（竖直偏差 %.2f°）" % tilt0,
+             tilt0 <= teach_mod.TILT_TOL_DEG,
+             "法兰 [%s]" % ", ".join("%.1f" % v for v in pose0))
+
+        # 3) 走到两个「纸角」并记角。角的位置 = 写字姿态挪一个对角距离；
+        #    反解失败就缩小对角半径再试（拟真里不逼自己把纸摆到极限位置）。
+        session = teach_mod.empty_session_two()
+        for dx, dy in ((70.0, 45.0), (-70.0, -45.0)):
+            label = teach_mod.DIAG[len(session["poses"])]
+            target = None
+            for scale in (1.0, 0.6, 0.35):
+                cand = [pose0[0] + dx * scale, pose0[1] + dy * scale, pose0[2],
+                        pose0[3], pose0[4], pose0[5]]
+                got = kin._ik_once(cand, joints0, iters=120)
+                if got is not None:
+                    target = (cand, got)
+                    break
+            if target is None:
+                step("走到%s角" % label, False, "这个对角位置反解不出（对角太远？）")
+                break
+            cand, got = target
+            try:
+                robot = self._robot()
+                try:
+                    robot.connect()
+                    if robot.move_joints(got, wait=True, timeout=10.0).get("arrived") is not True:
+                        raise arm_mod.ArmError("未确认到达模拟纸角")
+                finally:
+                    robot.close()
+            except arm_mod.ArmError as exc:
+                step("走到%s角" % label, False, str(exc))
+                break
+            time.sleep(0.3)
+            snap = self.arm_feed.snapshot()
+            pose = [float(v) for v in snap["ToolVectorActual"]]
+            joints = [float(v) for v in snap["QActual"]]
+            # 和真机同款闸门：教角那一刻笔杆必须竖直，歪的超容差直接拒
+            tilt_err = teach_mod.upright_reject(pose, sim_fist=self.sim_only)
+            if tilt_err:
+                step("记%s角（竖直闸门）" % label, False, tilt_err)
+                break
+            session = teach_mod.add_corner_two(session, pose, joints)
+            step("记%s角（竖直偏差 %.2f°）" % (
+                label, teach_mod.upright_deviation_deg(pose, sim_fist=self.sim_only)), True, "")
+
+        # 4) 两点解工作区 + 参数咬合自检（内存里做，不写盘）
+        solve: Dict[str, Any] = {}
+        if len(session.get("poses") or []) == 2:
+            solve = teach_mod.solve_two(session["poses"], joints=session["joints"],
+                                        name="sim-selfcheck", note="拟真自检", sim_fist=self.sim_only)
+            step("两点解工作区", bool(solve.get("ok")),
+                 "对角 %.0f mm · 种子 %s" % (
+                     solve.get("diagonal_mm", 0.0),
+                     "有" if solve.get("seed_joints") else "**空（会退化成多点搜索）**"))
+            if solve.get("ok"):
+                raw = solve["area"]
+                area = teach_mod.WorkArea(
+                    corners=tuple(tuple(c) for c in raw["corners"]),
+                    flange_z=raw["flange_z"],
+                    flatness_mm=raw["flatness_mm"],
+                    attitude_spread_deg=raw["attitude_spread_deg"],
+                    rpy=tuple(raw["rpy"]),
+                    seed_joints=tuple(solve.get("seed_joints") or ()),
+                    canvas_top_is_far=raw["canvas_top_is_far"],
+                    mirror_x=raw["mirror"]["x"], mirror_y=raw["mirror"]["y"],
+                    name=raw["name"], note=raw["note"], stamp=raw["stamp"])
+                # 参数咬合：config_for 给出的那组参数配上这个工作区必须「在用」
+                cfg = trace2d.config_from_env()
+                cfg = dataclasses.replace(cfg, **teach_mod.config_for(area))
+                check = teach_mod.is_active(area, cfg)
+                step("参数咬合（workarea_quad + z_is_flange + paper_z + 姿态）",
+                     bool(check.get("active")), str(check.get("reason") or ""))
+                # 反解回环：纸中心点用**标定种子**解一次，FK 回来对误差
+                corners = [tuple(c) for c in raw["corners"]]
+                cx = sum(c[0] for c in corners) / 4.0
+                cy = sum(c[1] for c in corners) / 4.0
+                seed = [float(v) for v in (solve.get("seed_joints") or ())]
+                pose_c = [cx, cy, float(raw["flange_z"]), *raw["rpy"]]
+                got = kin._ik_once(pose_c, seed, iters=120) if seed else None
+                if got is None:
+                    step("纸中心反解（标定种子）", False, "反解失败")
+                else:
+                    err_mm = max(abs(a - b) for a, b in zip(kin.fk(got)[:3], pose_c[:3]))
+                    step("纸中心反解（标定种子）", err_mm < 1.0,
+                         "FK 回环误差 %.2f mm" % err_mm)
+
+        ok = all(s["ok"] for s in steps) and bool(solve.get("ok"))
+        return {"ok": ok, "steps": steps,
+                "solve": {k: solve.get(k) for k in (
+                    "ok", "width_mm", "height_mm", "rot_deg", "flange_z",
+                    "seed_joints", "warnings") if k in solve},
+                "seconds": round(time.time() - started, 1),
+                "note": "全程拟真（VirtualDobot），未写盘、未碰真机"}
+
     # -- 保存的姿态 -------------------------------------------------------
     def arm_pose_list(self) -> Dict[str, Any]:
         """``GET /arm/poses``：已存的姿态（含文件路径，页面直接显示）。"""
@@ -810,7 +1223,9 @@ class App:
                 if info.get("min_mm") is not None:
                     min_mm = (info["min_mm"] if min_mm is None
                               else min(min_mm, info["min_mm"]))
-                robot.move_joints(planned, wait=True, timeout=timeout)
+                movement = robot.move_joints(planned, wait=True, timeout=timeout)
+                if movement is None or movement.get("arrived") is not True:
+                    raise arm_mod.ArmError("未确认到达本段目标，停止后续动作")
                 done.append({"step": i, "label": step.get("label") or "",
                              "joints": [round(v, 3) for v in planned],
                              "hold_ms": int(step.get("hold_ms") or 0)})
@@ -900,6 +1315,10 @@ class App:
             "mode_name": "仿真",
             "mode": 0,
             "enabled": False,
+            # 主臂通路现在接的是不是拟真（VirtualDobot）。前端据此显示
+            # 「虚拟机/拟真」而不是「真机」——2026-12-11 之前这条判据缺失，
+            # --sim-arm 模式下三维视图会把拟真标成「真机」。
+            "sim": bool(self.arm_sim is not None),
             "hand": self.hand_curl(),
         }
         if self._arm_live():
@@ -934,6 +1353,8 @@ class App:
             "pose_source": "model",
             "speed_scaling": 0.0,
             "cable": self.cable.state(),
+            # 真机没连上：这些 joints 只是视图里摆的模型，**不是**拟真也不是真机
+            "offline_hint": "真机未连接。想随时调试进拟真页：/sim",
         })
         return out
 
@@ -948,10 +1369,11 @@ class App:
         """
         info: Dict[str, Any] = {}
         # 手腕防缠：J4/J6 换成「累计扭转更小」的等效角，必要时反方向转。
-        self.cable.observe(current)
-        planned, cable_notes, cable_blocked = self.cable.choose(
+        tracker = getattr(self._request_motion, "cable_plan", None) or self.cable
+        tracker.observe(current)
+        planned, cable_notes, cable_blocked = tracker.choose(
             current, kin.clamp(target), unwind=unwind)
-        info["cable"] = {**self.cable.state(), "notes": cable_notes}
+        info["cable"] = {**tracker.state(), "notes": cable_notes}
         if cable_blocked:
             info["error"] = "；".join(cable_notes) or "手腕扭转会超过上限"
             return None, info
@@ -1081,7 +1503,9 @@ class App:
         robot = self._robot()
         try:
             robot.connect()
-            robot.move_joints(planned, wait=True, timeout=timeout)
+            movement = robot.move_joints(planned, wait=True, timeout=timeout)
+            if movement is None or movement.get("arrived") is not True:
+                raise arm_mod.ArmError("未确认到达目标姿态")
             result["moved"] = True
             result["joints"] = [round(v, 3) for v in planned]
             result["pose"] = [round(v, 3) for v in robot.pose()]
@@ -1154,6 +1578,7 @@ class App:
 
     def _arm_log(self, text: str) -> None:
         """把臂的每条指令写进服务输出，桌面端会收到「日志」页里。"""
+        self.experiment.event('arm.log', message=text)
         print(f"[arm] {text}", flush=True)
 
 
@@ -1196,20 +1621,40 @@ class App:
         return out
 
     def arm_stop(self) -> Dict[str, Any]:
-        """``POST /arm/stop``：软急停。发 ``Stop()`` 让当前运动立刻停住。
+        """Cancel service dispatch and request controller Stop; not an E-stop."""
+        with self._dispatch_lock:
+            self._sim_corner_target = None
+            job = self._trace_job or self._device_job
+            if job is not None:
+                job.cancelled.set()
+            self._arm_stop.set()
+            self._trace_signing_key = os.urandom(32)
+            if self._stopping_arm:
+                return {"ok": False, "fence_accepted": job is not None, "stop_ack": False,
+                        "stopped_confirmed": False, "error": "停止请求正在处理"}
+            self._stopping_arm = True
+            feed = job.feed if job else self.arm_feed
+            endpoint = job.endpoint if job else (("127.0.0.1", self.arm_port) if self.arm_sim
+                                                  else (self.arm_ip, arm_mod.CONTROL_PORT))
+        try:
+            return self._stop_arm_controller(job, feed, endpoint)
+        finally:
+            with self._dispatch_lock:
+                self._stopping_arm = False
 
-        这不是硬件急停——真急停请拍下示教器/外部急停按钮。软件停只保证
-        「这条指令之后不再往下走」，用来在误操作时抢时间。
-        """
-        if not self._arm_live():
-            return {"ok": False, "online": False,
-                    "error": "真机不在线（30004 没有数据）"}
-        self._arm_stop.set()
+    def _stop_arm_controller(self, job: Optional[_TraceJob], feed: Any,
+                             endpoint: Tuple[Optional[str], int]) -> Dict[str, Any]:
+        live = feed is not None and feed is self.arm_feed and self._arm_live()
+        result = {"online": live, "job_id": job.id if job else None,
+                  "fence_accepted": job is not None, "stop_ack": False,
+                  "stopped_confirmed": False}
+        if not endpoint[0] or (job is None and not live):
+            return {**result, "ok": False, "error": "反馈不可用，无法确认控制器停止"}
         # 控制口同一时刻只允许一个客户端：运动线程每发完一小段就 close()，
         # 但仍有几毫秒的窗口。急停不能因为这个窗口失败，重试几次、连接超时压短。
         last: Optional[Exception] = None
         for attempt in range(3):
-            robot = self._robot()
+            robot = self._observed_robot(ip=endpoint[0], port=endpoint[1])
             try:
                 if hasattr(robot, "timeout"):
                     robot.timeout = 1.2
@@ -1218,9 +1663,12 @@ class App:
                 robot.connect()
                 robot.stop()
                 robot.close()
-                self._arm_log(f"已发送 Stop()（第 {attempt + 1} 次连接）")
-                return {"ok": True, "online": True,
-                        "note": "已发送 Stop()，臂应立刻停住"}
+                self._arm_log(f"控制器已应答 Stop()（第 {attempt + 1} 次连接）")
+                confirmed = self._confirm_arm_stop(feed)
+                return {**result, "ok": True, "stop_ack": True,
+                        "stopped_confirmed": confirmed,
+                        "note": ("同源反馈已确认机械臂空闲" if confirmed else
+                                 "控制器已应答停止，尚未确认停稳")}
             except arm_mod.ArmError as exc:
                 last = exc
                 try:
@@ -1229,8 +1677,29 @@ class App:
                     pass
                 self._arm_log(f"停止第 {attempt + 1} 次失败：{exc}")
                 time.sleep(0.2)
-        return {"ok": False, "online": True,
-                "error": f"连不上控制口：{last}—— 先确认没有别的程序占着 29999"}
+        return {**result, "ok": False,
+                "error": f"控制器未确认停止：{last}"}
+
+    def _confirm_arm_stop(self, feed: Any, timeout: float = 0.45) -> bool:
+        if feed is None or not hasattr(feed, "frames"):
+            return False
+        seen = feed.frames
+        idle_frames = 0
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and self.arm_feed is feed:
+            newer = feed.frames
+            if newer > seen and feed.age() < 1.5:
+                seen = newer
+                try:
+                    frame = feed.snapshot()
+                    idle = frame["RobotMode"] == 5 and frame["RunningStatus"] == 0
+                except (KeyError, arm_feed.FeedbackError):
+                    return False
+                idle_frames = idle_frames + 1 if idle else 0
+                if idle_frames >= 2:
+                    return self.arm_feed is feed
+            time.sleep(0.01)
+        return False
 
     def arm_clear(self) -> Dict[str, Any]:
         """``POST /arm/clear``：清报警。
@@ -1309,21 +1778,17 @@ class App:
         cfg = trace2d.config_from_env()
         home = [float(v) for v in cfg.home_joints]
         if pose_name:
-            hand = self.hand_home(pose_name)
-            if not hand.get("ok"):
-                return {"ok": False, "moved": False, "hand": hand,
-                        "arm_joints": [round(v, 3) for v in home],
-                        "error": "手部归位失败：" + str(hand.get("error") or "")}
+            if pose_name not in poses_mod.POSES:
+                return {"ok": False, "moved": False, "error": f"没有这个手部姿态: {pose_name}"}
+            hand = {"ok": True, "skipped": True, "pose": pose_name}
         else:
             hand = {"ok": True, "skipped": True, "pose": None,
                     "note": "没要手型，手保持现状（调好的握姿不动）"}
         out: Dict[str, Any] = {"ok": True,
                                "arm_joints": [round(v, 3) for v in home],
                                "hand": hand, "moved": False}
-        self._arm_stop.clear()
         current = self._arm_now()
         plan = self.home_stages(current, cfg)
-        self.arm_sim_joints = list(home)
         out["plan"] = plan.get("plan")
         if plan.get("lift_mm"):
             out["lift_mm"] = plan["lift_mm"]
@@ -1335,7 +1800,7 @@ class App:
         out["stages"] = [[round(v, 3) for v in s] for s in plan["stages"]]
 
         if not apply:
-            out["reason"] = "preview（臂只动模型，手按仿真总线记录）"
+            out["reason"] = "只预览归位计划：未移动机械臂或灵巧手"
             if plan.get("plan") != "direct":
                 out["note"] = "真机下发时会走 %d 段（先垂直抬起再回高位）" % len(plan["stages"])
             return out
@@ -1345,6 +1810,10 @@ class App:
             out.update(denied)
             return out
 
+        if pose_name:
+            out["hand"] = self.hand_home(pose_name)
+            if not out["hand"].get("ok"):
+                return {**out, "ok": False, "error": out["hand"].get("error") or "手部未到位"}
         robot = self._robot()
         done = 0
         try:
@@ -1358,7 +1827,9 @@ class App:
                                 "reason": info.get("error", "安全闸门拒绝"),
                                 "stages_done": done})
                     break
-                robot.move_joints(planned, wait=True, timeout=timeout)
+                movement = robot.move_joints(planned, wait=True, timeout=timeout)
+                if movement is None or movement.get("arrived") is not True:
+                    raise arm_mod.ArmError("未确认到达本段目标，停止后续动作")
                 cursor = planned
                 done += 1
             else:
@@ -1382,7 +1853,7 @@ class App:
         ③ 手型归设定姿态（夹笔的那一下）；
         ④ 读回实测关节角，和基准逐个比，给出偏差 —— 这是「校准」里可判读的那一半。
 
-        apply=False 时只算计划、只清状态，不动臂（仿真里也可以点）。
+        apply=False 时只算计划，不动设备，也不重置走线基准。
         """
         cfg = trace2d.config_from_env()
         home = [float(v) for v in cfg.home_joints]
@@ -1398,6 +1869,10 @@ class App:
             out["reason"] = base.get("reason") or base.get("error") or "归位失败，未重置"
             return out
 
+        if not apply:
+            out["reason"] = "只预览重置计划：未移动设备或改写走线基准"
+            return out
+
         # ② 累计扭转清零：以当前姿态（真机读实测，离线读模型）作为新的「不缠」基准
         now = [float(v) for v in self._arm_now()]
         self.cable.mark(now)
@@ -1409,11 +1884,10 @@ class App:
         out["delta_deg"] = delta
         out["max_delta_deg"] = round(max(abs(d) for d in delta), 3) if delta else 0.0
         out["source"] = "robot" if self._arm_live() else "model"
-        if not apply:
-            out["reason"] = "preview（真机没动，只做计划与状态清理）"
         return out
 
-    def hand_home(self, pose_name: Optional[str] = None) -> Dict[str, Any]:
+    def hand_home(self, pose_name: Optional[str] = None, *,
+                  stop: Optional[threading.Event] = None) -> Dict[str, Any]:
         """把灵巧手摆回某个预设姿态（poses.POSES 里的名字）。
 
         手夹着笔，执行轨迹期间**不能动**，所以这一步只在下发之前做一次。
@@ -1426,10 +1900,11 @@ class App:
             return {"ok": False, "error": "没有这个手部姿态: %s（可用: %s）"
                     % (name, ", ".join(sorted(poses_mod.POSES)))}
         pose = poses_mod.pose_of(name)
+        if stop is not None and stop.is_set():
+            return {"ok": False, "error": "任务已取消，未提交握姿"}
         result = self.apply(pose, reason="trace:hand-home")
-        if result.get("ok"):
-            # 在动臂之前先等手停稳，别让臂带着还在动的手指走
-            poses_mod.wait_pose(self.bus, pose, timeout=6.0)
+        if result.get("ok") and not poses_mod.wait_pose(self.bus, pose, timeout=6.0, stop=stop):
+            result = {"ok": False, "error": "手部姿态未确认到位或任务已取消"}
         return {"ok": bool(result.get("ok")), "pose": name,
                 "angles": {int(k): round(float(v.angle), 1) for k, v in pose.items()},
                 "error": result.get("error")}
@@ -1439,7 +1914,62 @@ class App:
                   closed: bool = False, speed: Optional[float] = None,
                   force: bool = False, strokes: Optional[List[Any]] = None,
                   hand_pose: Optional[str] = None,
-                  sim: Optional[str] = None) -> Dict[str, Any]:
+                  sim: Optional[str] = None, *, preview_token: Optional[str] = None) -> Dict[str, Any]:
+        sim = str(sim or "").strip().lower()
+        if sim not in ("", "physics"):
+            return {"ok": False, "moved": False, "error": "未知回放模式，未执行运动"}
+        if apply and not sim and force:
+            return {"ok": False, "moved": False, "error": "书写不允许跳过安全检查，请重新预览并正常执行"}
+        args = (points, cfg, apply, seed, closed, speed, force, strokes, hand_pose, sim)
+        if not apply or sim == "physics":
+            return self._arm_trace(*args)
+        with self._dispatch_lock:
+            job = getattr(self._request_motion, "job", None)
+            if job is not None and job.cancelled.is_set():
+                return {"ok": False, "moved": False, "cancelled": True, "error": "书写任务已取消"}
+            if self._trace_job is not None or self._stopping_arm or (job is None and self._device_request_active):
+                return {"ok": False, "moved": False, "code": "arm_busy", "error": "机械臂正在处理另一项任务"}
+            if job is None:
+                endpoint = (("127.0.0.1", self.arm_port) if self.arm_sim else
+                            (self.arm_ip, arm_mod.CONTROL_PORT))
+                job = _TraceJob(uuid.uuid4().hex, self.arm_feed, endpoint)
+            self._trace_job = job
+        out = None
+        previous_tracker = getattr(self._request_motion, "cable_plan", None)
+        try:
+            self._request_motion.cable_plan = copy.deepcopy(self.cable)
+            if preview_token is None:
+                out = self._arm_trace(*args, job=job)
+            else:
+                out = self._arm_trace(*args, job=job, preview_token=preview_token)
+        finally:
+            self._request_motion.cable_plan = previous_tracker
+            with self._dispatch_lock:
+                self._trace_job = None
+                if out is not None:
+                    out["job_id"] = job.id
+                    if job.cancelled.is_set():
+                        out.update(ok=False, cancelled=True, complete=False,
+                                   error="书写任务已取消，停稳状态须另查")
+        return out
+
+    @contextmanager
+    def _trace_gate(self, job: _TraceJob):
+        with self._dispatch_lock:
+            if (job.cancelled.is_set() or (self._trace_job is not job and self._device_job is not job)
+                    or self.arm_feed is not job.feed):
+                raise arm_mod.ArmError("书写任务已取消或设备通路已变化")
+            if not self._arm_live():
+                raise arm_mod.ArmError("机械臂反馈已过期，停止继续投递")
+            yield
+
+    def _arm_trace(self, points: List[Any] = None, cfg: Any = None,
+                  apply: bool = False, seed: Optional[List[float]] = None,
+                  closed: bool = False, speed: Optional[float] = None,
+                  force: bool = False, strokes: Optional[List[Any]] = None,
+                  hand_pose: Optional[str] = None,
+                  sim: Optional[str] = None, *, job: Optional[_TraceJob] = None,
+                  preview_token: Optional[str] = None) -> Dict[str, Any]:
         """二维手绘轨迹（单笔 points 或多笔 strokes）→ 关节序列；apply 才动臂。
 
         规划全部在 trace2d 里做完（画布 → 纸面 → 指尖 → 法兰 → 关节），
@@ -1459,9 +1989,22 @@ class App:
         """
         from . import trace2d
 
+        with self._dispatch_lock:
+            signing_key = getattr(self._request_motion, "preview_key", self._trace_signing_key)
+            feed_identity = id(self.arm_feed)
         conf = cfg if cfg is not None else trace2d.config_from_env()
         if hand_pose:
             conf = dataclasses.replace(conf, hand_home_pose=str(hand_pose))
+        fist_area = False
+        if conf.workarea_quad:
+            area = teach_mod.load()
+            if area.corners:
+                if area.grip_model != (teach_mod.SIM_FIST if self.sim_only else ""):
+                    return {"ok": False, "moved": False, "error": "握笔模型不匹配，请重新示教两角"}
+                fist_area = self.sim_only
+                if fist_area and (not teach_mod.is_active(area, conf)["active"] or
+                                  (conf.tool_roll, conf.tool_pitch, conf.tool_yaw) != teach_mod.SIM_RPY):
+                    return {"ok": False, "moved": False, "error": "拳握工作区姿态已变化，请重新应用工作区"}
         shots = strokes if strokes else ([points] if points else [])
         physics_mode = str(sim or "").strip().lower() == "physics"
         if physics_mode:
@@ -1474,6 +2017,7 @@ class App:
                         "reason": "物理仿真不可用（没装 mujoco）。" + physsim_install_hint()}
         plan = trace2d.trace_strokes_to_joints(shots, conf, seed=seed,
                                                closed=bool(closed))
+        self.experiment.event('trace.plan', apply=apply, seed=seed, plan=plan)
         if not plan.get("ok"):
             return plan
 
@@ -1484,7 +2028,19 @@ class App:
         zs = [float(s.get("z", conf.paper_z)) for s in plan["steps"]]
         joints = [list(s["joints"]) for s in plan["steps"]]
         n_write = kinds.count(trace2d.KIND_WRITE)
+        signed_plan = json.dumps({"steps": plan["steps"], "paper": plan["paper_points"],
+                                  "config": dataclasses.asdict(conf), "feed": feed_identity,
+                                  "speed": pct, "force": force},
+                                 sort_keys=True, separators=(",", ":")).encode("utf-8")
+        token = hmac.new(signing_key, signed_plan, hashlib.sha256).hexdigest()
+        with self._dispatch_lock:
+            if signing_key != self._trace_signing_key or feed_identity != id(self.arm_feed):
+                return {"ok": False, "moved": False, "error": "规划期间设备或参数已改变，请重新预览"}
+        if apply and not physics_mode and preview_token is not None and (
+                not isinstance(preview_token, str) or not hmac.compare_digest(token, preview_token)):
+            return {"ok": False, "moved": False, "error": "轨迹或设备通路已改变，请重新预览"}
         out: Dict[str, Any] = {
+            "preview_token": token,
             "ok": True,
             "moved": False,
             "speed_factor": pct,
@@ -1501,6 +2057,18 @@ class App:
             "stroke_of": stroke_of,
             "steps": plan["steps"],
         }
+
+        if fist_area:
+            # 内部 IK 仍走法兰空间。只把输出给网页的路线还原为实际模型笔尖轨迹。
+            offset = teach_mod.sim_tip_delta(teach_mod.SIM_RPY)
+            out["tip_path"] = [[round(v, 3) for v in pengrip.tip_world(kin.fk(s["joints"]), teach_mod.SIM_TIP_MM)]
+                               for s in out["steps"]]
+            for key in ("z_write", "z_travel"):
+                if out[key] is not None:
+                    out[key] = round(out[key] + offset[2], 3)
+            out["grip_model"] = teach_mod.SIM_FIST
+            if physics_mode:
+                return {"ok": False, "moved": False, "reason": "旧轴向物理模型不适用于拳握，请使用三维预览"}
 
         if physics_mode:
             # 同一条规划交给物理引擎回放：plan 是上面 preview 用的**同一份**
@@ -1529,6 +2097,15 @@ class App:
             out["reason"] = "preview（没下发）"
             return out
 
+        report = plan["report"]
+        if report.get("failed") or report.get("outside_region"):
+            out.update(ok=False, reason="轨迹含反解失败或越界的点，只能预览，未下发")
+            return out
+        if any(abs(a - b) > 30.0 for prev, nxt in zip(joints, joints[1:])
+               for a, b in zip(prev, nxt)):
+            out.update(ok=False, reason="轨迹关节角突变超过 30°，未下发；请缩小范围或重新标定")
+            return out
+
         denied = self._arm_precheck()
         if denied:
             out.update(denied)
@@ -1537,6 +2114,20 @@ class App:
         described = arm_feed.describe(self.arm_feed.snapshot())
         current = [float(v) for v in described["joints"]]
         cur_pose = [float(v) for v in described["pose"]]
+        unwind_target = None
+        if getattr(conf, "wrist_unwind", True):
+            j6 = current[5]
+            limit = float(getattr(conf, "wrist_limit_deg", 170.0) or 170.0)
+            wrapped = j6 - 360.0 * round(j6 / 360.0)
+            if abs(j6) > limit and wrapped != j6:
+                target = current[:5] + [wrapped]
+                approved, info = self._arm_gate(current, target, force=False, unwind=True)
+                if approved is None or any(abs(a - b) > 0.01 for a, b in zip(approved, target)):
+                    out.update(ok=False, reason="手腕归中未获安全检查批准：" + (info.get("error") or "关节分支不一致"))
+                    return out
+                unwind_target = target
+                out["wrist_unwind"] = {"before": round(j6, 3), "after": round(wrapped, 3)}
+                current = target
 
         # MovL 收的是笛卡尔位姿，不是关节角：用同一份纸面点重新算法兰位姿，
         # 高度按每个点的 kind 取（书写点贴纸，抬笔/横移点在高处）。
@@ -1594,66 +2185,63 @@ class App:
             prev_joints = planned
         out["approach"] = checked
 
-        # 每一笔的落笔点（kind 从「空中」切回「书写」的那一个）都要过闸门：
-        # 笔与笔之间的竖直抬 / 空中移 / 竖直落是**真机动线**，不能只信反解的连续性。
-        # 一笔内部上百个点仍然不逐点扫（每个点 2° 采样太贵），靠关节连续性保证。
-        starts = [i for i, k in enumerate(kinds)
-                  if k == trace2d.KIND_WRITE and (i == 0 or kinds[i - 1] != trace2d.KIND_WRITE)]
+        # 批准整条规划关节路径（含笔内、回锋和末点）。这是几何检查，
+        # 不能替代控制器笛卡尔插补的分支与路径验证。
         gates: List[Dict[str, Any]] = []
         worst: Optional[float] = None
-        for s in starts:
-            j = s
-            while j > 0 and kinds[j - 1] != trace2d.KIND_WRITE:
-                j -= 1
-            for i in range(j, s + 1):
-                planned, info = self._arm_gate(prev_joints, joints[i], force=force)
-                clear = info.get("clearance") or {}
-                if clear.get("min_m") is not None:
-                    worst = (clear["min_m"] if worst is None
-                             else min(worst, clear["min_m"]))
-                gates.append({"point": i, "kind": kinds[i],
-                              "stroke": stroke_of[i] if i < len(stroke_of) else None,
-                              "clearance": clear})
-                if planned is None:
-                    which = (stroke_of[s] + 1) if s < len(stroke_of) else 1
-                    out.update({"ok": False,
-                                "reason": "第 %d 笔（第 %d 点）被安全闸门拒绝：%s"
-                                          % (which, i, info.get("error", ""))})
-                    return out
-                prev_joints = planned
+        for i, target in enumerate(joints):
+            if job and job.cancelled.is_set():
+                return {**out, "ok": False, "error": "轨迹检验期间已取消"}
+            planned, info = self._arm_gate(prev_joints, target, force=force)
+            clear = info.get("clearance") or {}
+            if clear.get("min_m") is not None:
+                worst = clear["min_m"] if worst is None else min(worst, clear["min_m"])
+            stroke = stroke_of[i] if i < len(stroke_of) else None
+            gates.append({"point": i, "kind": kinds[i], "stroke": stroke, "clearance": clear})
+            if planned is None:
+                which = stroke + 1 if stroke is not None else 1
+                out.update(ok=False, reason="第 %d 笔（第 %d 点）被安全闸门拒绝：%s"
+                           % (which, i, info.get("error", "")))
+                return out
+            if any(abs(a - b) > 0.01 for a, b in zip(planned, target)):
+                out.update(ok=False, reason=f"第 {i} 点安全检查调整了关节分支，原计划未下发")
+                return out
+            prev_joints = planned
         out["gates"] = gates
         out["entry_clearance"] = ({"min_m": worst} if worst is not None else None)
 
         robot = self._robot()
+        if job is not None:
+            robot._dispatch_gate = lambda: self._trace_gate(job)
         done = 0
         marks: List[Tuple[str, float]] = []
 
         def mark(label: str) -> None:
             marks.append((label, round(time.time() - t_start, 2)))
 
+        def check_job() -> None:
+            if job is not None:
+                with self._trace_gate(job):
+                    pass
+
+        def move_to(joints: Sequence[float], label: str, timeout: float) -> None:
+            check_job()
+            out["motion_attempted"] = True
+            result = robot.move_joints(joints, wait=True, timeout=timeout)
+            if not isinstance(result, dict) or result.get("arrived") is not True:
+                raise arm_mod.ArmError(f"{label}：{timeout:g} 秒内未到位，已中止书写")
+
         t_start = time.time()
         try:
+            check_job()
             robot.connect()
             mark("connect")
             robot.speed_factor(pct)
-            # 腕部预归中：书写时 J6 会一路累积旋转（一条 300 mm 的线约 49°），几轮实验
-            # 下来就顶到限位——2026-11-25 实测 J6=-357.9° 直接报警。这里只把 J6 绕回
-            # ±180° 内的**等价角度**；不动别的关节，也不回 home。
-            if getattr(conf, "wrist_unwind", True):
-                limit = float(getattr(conf, "wrist_limit_deg", 170.0) or 170.0)
-                j6 = float(current[5])
-                if abs(j6) > limit:
-                    wrapped = j6 - 360.0 * round(j6 / 360.0)
-                    # 不等它到位：后面的接近指令会排在它后面按顺序执行，
-                    # 在这里 wait 只会白等（实测等了 14 s，因为到位判据是整条位姿）。
-                    # 注意这一步本身可能是整圈腕部自转（约 15 s，见 wrist_limit_deg 注释）。
-                    robot.move_joints(list(current[:5]) + [wrapped], wait=False)
-                    out["wrist_unwind"] = {"before": round(j6, 3),
-                                           "after": round(wrapped, 3)}
-                    current[5] = wrapped
+            if unwind_target is not None:
+                move_to(unwind_target, "手腕归中", timeout=25.0)
             # ① 归位（只有显式打开 home_enabled 才走这条老路）
             if home is not None:
-                robot.move_joints(home, wait=True, timeout=20.0)
+                move_to(home, "归位", timeout=20.0)
                 out["homed"] = True
             else:
                 # ② 安全接近：抬升 → 平移 → （手归位）→ 落到起点。
@@ -1663,27 +2251,30 @@ class App:
                 #    从归位姿态发 MovL 去起点，控制器选了另一支，落地后自碰撞
                 #    -268 mm（Link2 ↔ 桌面），而闸门算的是 +59 mm。
                 for step in checked:
-                    robot.move_joints(step["joints"], wait=True, timeout=25.0)
+                    move_to(step["joints"], step["label"], timeout=25.0)
             mark("approach")
             # ③ 手也归位到设定姿态（夹住笔的那一下）。之后整段书写不再动它。
             if getattr(conf, "hand_home_enabled", False):
-                out["hand_home"] = self.hand_home(conf.hand_home_pose)
+                check_job()
+                out["hand_home"] = self.hand_home(conf.hand_home_pose, stop=job.cancelled if job else None)
+                if not out["hand_home"].get("ok"):
+                    raise arm_mod.ArmError(out["hand_home"].get("error") or "握姿未确认，已中止书写")
             # ④ 起点：用**关节角**过去，不用位姿。
             #    MovL 收位姿、由控制器自己解 IK，它选的那一支可能和闸门校验的、
             #    也和后面逐点 MovL 延续的那一支不是同一个；一旦跳支管，后面整条
             #    轨迹都会在错误的支管上继续（实测就是撞桌子的那支）。
             #    MovJ 收关节角，走哪一支是我们说了算，和闸门完全一致。
             if joints:
-                robot.move_joints(joints[0], wait=True, timeout=25.0)
+                move_to(joints[0], "轨迹起点", timeout=25.0)
                 done = 1
             mark("start")
             # ⑤ 逐点走笛卡尔直线。**不再分批**：老代码「发 20 条 → 等这一批走到位」
             #    每批尾点都是 cp=0，臂在每批末尾减速停住再重新加速，所以一抖一抖的。
-            #    现在给中间点 cp（平滑过渡比例）让臂带速穿过，只有最后一个点 cp=0 停稳；
+            #    现在只允许单笔内部的书写点带速穿过，抬落笔和笔画边界不做平滑；
             #    同时「边执行边下发」，用算法队列 ID 节流：下发时记下 ResultID，当
             #    GetCurrentCommandID() 落后超过窗口就等着，队列里永远只有几十条。
             cp = max(0, min(int(getattr(conf, "smooth_cp", 30) or 0), 100))
-            window = max(5, int(getattr(conf, "batch_size", 40) or 40))
+            window = max(1, min(24, int(getattr(conf, "batch_size", 40) or 40)))
             # 圆角用 cp（百分比）还是 r（绝对毫米）。慢速书写时 cp 圆出来的角很小，
             # 一卡一卡的感觉多半来自这里；r 不随速度缩水，低速下更靠得住。
             blend_r = float(getattr(conf, "blend_r_mm", 0) or 0)
@@ -1693,29 +2284,18 @@ class App:
             last = len(poses) - 1
             seg_len = [math.dist(poses[i][:3], poses[i + 1][:3])
                        for i in range(len(poses) - 1)]
-            # 每笔的收笔点：它是「书写」而下一个点不是（下一笔之前的抬笔/横移/落笔）。
-            stroke_end = {i for i, k in enumerate(kinds)
-                          if k == trace2d.KIND_WRITE
-                          and (i + 1 >= len(kinds) or kinds[i + 1] != trace2d.KIND_WRITE)}
+            def can_blend(pos: int) -> bool:
+                # 两种平滑都只用于单笔内部；抬落笔、其他非书写点和笔端都不混合。
+                return (0 < pos < last
+                        and all(kinds[i] == trace2d.KIND_WRITE
+                                and stroke_of[i] == stroke_of[pos]
+                                for i in (pos - 1, pos, pos + 1)))
 
-            def radius_at(pos: int) -> float:
-                """第 pos 个点能用的圆角半径（相邻两段较短那条的 45%）。
-
-                只有「一笔内部的书写点」才给圆角：抬笔、空中横移、落笔、每笔的
-                收笔点一律 0。竖直段落带圆角 = 斜着落下去，落笔位置就偏了。
-                """
-                if blend_r <= 0:
-                    return 0.0
-                if kinds[pos] != trace2d.KIND_WRITE:
-                    return 0.0
-                if pos in stroke_end or pos == 0:
-                    return 0.0
-                if kinds[pos - 1] != trace2d.KIND_WRITE:
-                    return 0.0          # 刚落笔的第一个点：先站稳再走
-                near = [seg_len[k] for k in (pos - 1, pos) if 0 <= k < len(seg_len)]
-                if not near:
-                    return 0.0
-                return min(blend_r, 0.45 * min(near))
+            def radius_at(pos: int) -> int:
+                """线上的整数半径也不得超过相邻较短段的 45%。"""
+                if blend_r <= 0 or not can_blend(pos):
+                    return 0
+                return math.floor(min(blend_r, 0.45 * min(seg_len[pos - 1], seg_len[pos])))
 
             # 汇报用：整条轨迹里实际用到的最小圆角（0 表示全部退回停车）
             used = [radius_at(i) for i in range(1, last)] if last > 1 else []
@@ -1725,21 +2305,9 @@ class App:
             throttle = "on"
             fallback = 0
             stops = 0
-            # 逐点核对「控制器会走成哪一支」：用规划好的上一点当种子重解这一点的位姿，
-            # 和规划值差太多就说明控制器会跳支管（真机上表现为整条轨迹甩到另一边）。
-            # 2026-12-01 实测：VirtualDobot 的 IK 缓存一开始是空的，第一点就从
-            # 「腕部朝下」那支跳到「肘部外翻」那支，落地后自碰撞 -83 mm。
-            branch_jumps = 0
+            # 规划关节连续不等于控制器选择同一 IK 分支。
             for i, pose in enumerate(poses[1:], start=1):
-                dev = max(abs(a - b) for a, b in zip(joints[i], joints[i - 1]))
-                if dev > 30.0:
-                    # 规划流本身在这一跳上就不连续（换笔 / 极端几何）：这一条改成
-                    # 关节下发，避免控制器在这一跳上自己挑支管。书写段内实测不会
-                    # 触发（相邻点差 < 8°），只在异常轨迹上兜底。
-                    robot.move_joints(joints[i], wait=False)
-                    branch_jumps += 1
-                    done += 1
-                    continue
+                check_job()
                 if i == last:
                     # 尾点必须 cp=0：收笔时要在纸上停住，不能冲出去。
                     cmd_id = robot.movl_cp(pose, 0)
@@ -1747,7 +2315,10 @@ class App:
                 elif radius_at(i) > 0:
                     try:
                         cmd_id = robot.movl_r(pose, radius_at(i), accel or None)
-                    except arm_mod.ArmError as exc:
+                    except arm_mod.ArmCommandRejected as exc:
+                        # Never retry on communication ambiguity or cancellation.
+                        if exc.code != -1:
+                            raise
                         # 控制器回 -1（命令执行失败）：多半是这个点的几何吃不下这么
                         # 大的圆角。**一个点圆不了不该废掉整条笔画**，这一点退回停车走，
                         # 继续往下发；最后的 dispatch.blend_fallback 会报有几个点退了。
@@ -1758,23 +2329,25 @@ class App:
                             out["blend_warning"] = ("第 %d 点圆角被拒，已退回停车：%s"
                                                     % (i, str(exc)[:120]))
                 else:
-                    cmd_id = robot.movl_cp(pose, cp if cp > 0 else 0)
-                    if cp <= 0:
+                    point_cp = cp if blend_r <= 0 and can_blend(i) else 0
+                    cmd_id = robot.movl_cp(pose, point_cp)
+                    if point_cp == 0:
                         stops += 1
                 done += 1
-                if i % window == 0 and throttle == "on":
-                    # 队列里积压超过 window 条就往回等，等到 ID 追上（不要求停稳）。
-                    # 这一条只是**限流**，查不到就当没限流：宁可队列多积压几条，
-                    # 也不能因为一条状态查询失败把已经发了一半的笔画掐断（2026-11-25
-                    # 真机上就是 CMD_ARRIVE_INDEX 没定义，抛 AttributeError 把整条
-                    # 轨迹停在第 40 点，桌子都跟着震）。
+                if cmd_id and done >= window:
+                    # Confirm space before the next write; loss of queue visibility
+                    # must not silently disable the dispatch limit.
+                    deadline = time.monotonic() + 15.0
                     try:
-                        deadline = time.time() + 60.0
-                        while (robot.current_cmd_id() < cmd_id - window
-                               and time.time() < deadline):
+                        while True:
+                            check_job()
+                            if robot.current_cmd_id() >= cmd_id - window + 1:
+                                break
+                            if time.monotonic() >= deadline:
+                                raise arm_mod.ArmError("队列迟迟未推进，停止继续投递")
                             time.sleep(0.01)
-                    except (arm_mod.ArmError, AttributeError) as exc:
-                        throttle = "off(%s)" % type(exc).__name__
+                    except AttributeError as exc:
+                        raise arm_mod.ArmError("无法确认队列状态，停止继续投递") from exc
             out["dispatch"] = {"cp": cp, "window": window, "points": done,
                                "throttle": throttle,
                                "blend": ("r=%.1fmm" % blend_r_report) if blend_r_report > 0
@@ -1785,7 +2358,7 @@ class App:
                                "write": n_write,
                                "air": len(joints) - n_write,
                                "stops": stops,
-                               "branch_jumps": branch_jumps}
+                               "branch_jumps": 0}
             mark("write")
             if done > 1:
                 # 收笔：等最后一条执行完 *并且* 臂停稳（RobotMode()==5）。
@@ -1796,23 +2369,65 @@ class App:
                         "轨迹下发完但 %.0f s 内没收笔（已发 %d/%d 点）——"
                         "可能是速度因子太低、路径被挡或发生报警"
                         % (tail_s, done, len(poses)))
+            final_joints = joints[-1]
+            if self.sim_only:
+                feed = job.feed if job else self.arm_feed
+                seen = feed.frames
+                deadline = time.monotonic() + 0.75
+                while feed.frames <= seen:
+                    check_job()
+                    if time.monotonic() >= deadline:
+                        raise arm_mod.ArmError("收笔后未收到新的拟真反馈")
+                    time.sleep(0.01)
+                check_job()
+                frame = feed.snapshot()
+                actual_pose = frame["ToolVectorActual"]
+                error_mm = math.dist(actual_pose[:3], poses[-1][:3])
+                if frame["RunningStatus"] != 0 or not math.isfinite(error_mm) or error_mm > 2.0:
+                    raise arm_mod.ArmError("拟真末点未确认到位（位置误差 %.2f mm）" % error_mm)
+                final_joints = list(frame["QActual"])
+                out["final_feedback"] = {"position_error_mm": round(error_mm, 3),
+                                         "source": "sim"}
             out["moved"] = True
+            out["complete"] = "final_feedback" in out
             out["steps_done"] = done
-            out["joints"] = [round(v, 3) for v in joints[-1]]
-            self.arm_sim_joints = list(joints[-1])
+            out["joints"] = [round(v, 3) for v in final_joints]
+            self.arm_sim_joints = list(final_joints)
         except arm_mod.ArmError as exc:
             out["ok"] = False
             out["error"] = str(exc)
             out["steps_done"] = done
-            try:
-                robot.stop()
-            except arm_mod.ArmError:
-                pass
+            out["complete"] = False
+            if out.get("motion_attempted"):
+                out["moved"] = None
+                out["motion_status"] = "partial_or_unknown"
+            if job is None or not job.cancelled.is_set():
+                try:
+                    robot.stop()
+                except arm_mod.ArmError:
+                    pass
         finally:
             mark("close")
             out["timings"] = {k: v for k, v in marks}
             robot.close()
         return out
+
+    def _pen_state(self):
+        body = pengrip.state()
+        if self.sim_only:
+            body["configured_grip"] = body["grip"]
+            body["grip"] = {"name": teach_mod.SIM_FIST, "source": "sim_model",
+                            "tip_tool": list(teach_mod.SIM_TIP_MM), "axis_tool": [-1, 0, 0],
+                            "axis_calibrated": False, "samples": 0}
+        try:
+            pose = self._flange_pose([float(v) for v in self._arm_now()])
+            body["current_pose"] = [round(v, 3) for v in pose]
+            tip = teach_mod.SIM_TIP_MM if self.sim_only else pengrip.load().tip_tool
+            body["current_tip_z"] = round(pengrip.tip_world(pose, tip)[2], 3)
+        except (ValueError, TypeError, IndexError, arm_feed.FeedbackError):
+            pass
+        body["live"] = bool(self._arm_live())
+        return body
 
     @staticmethod
     def _flange_pose(joints: Sequence[float]) -> List[float]:
@@ -1915,7 +2530,9 @@ class App:
                 if path.get("min_m") is not None:
                     mm = float(path["min_m"]) * 1000.0
                     min_mm = mm if min_mm is None else min(min_mm, mm)
-                robot.move_joints(planned, wait=True, timeout=timeout)
+                movement = robot.move_joints(planned, wait=True, timeout=timeout)
+                if movement is None or movement.get("arrived") is not True:
+                    raise arm_mod.ArmError("未确认到达本段目标，停止后续动作")
                 done.append({"step": i, "label": move.label,
                              "joints": [round(v, 3) for v in planned],
                              "hold_ms": int(move.hold_ms)})
@@ -1952,6 +2569,19 @@ class Handler(BaseHTTPRequestHandler):
 
     # -- 工具 -------------------------------------------------------------
     def _send(self, code: int, obj: Any) -> None:
+        job = getattr(self.app._request_motion, "job", None)
+        if job is not None and isinstance(obj, dict):
+            with self.app._dispatch_lock:
+                obj = {**obj, "job_id": job.id}
+                if job.cancelled.is_set():
+                    code = 409
+                    obj.update(ok=False, complete=False, cancelled=True,
+                               error="设备操作已取消，停稳状态须另查")
+                # Linearize the result before writing it to the HTTP connection.
+                self.app._device_job = None
+        recorder = getattr(self, '_experiment', None)
+        if recorder:
+            recorder.http('http.response', obj, status=code)
         body = json.dumps(obj, ensure_ascii=False, indent=2).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -1960,6 +2590,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _send_html(self, html: str) -> None:
+        if self.path.split('?', 1)[0].rstrip('/') in ('/arm3d', '/trace', '/demo', '/camera', '/vision', '/sim/debug'):
+            from .experiment_ui import SCRIPT
+            charset = '<meta charset="utf-8">'
+            html = html.replace(charset, charset + SCRIPT, 1)
         body = html.encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -2031,26 +2665,143 @@ class Handler(BaseHTTPRequestHandler):
             raise ValueError(f"请求体不是合法 JSON: {exc}") from exc
         if not isinstance(data, dict):
             raise ValueError("请求体必须是 JSON 对象")
+        if getattr(self, '_experiment', None):
+            self._experiment.http('http.input', data)
         return data
+
+    def _experiment_api(self, path, post):
+        # No external origins, including blind cross-site form submissions.
+        origin = self.headers.get('Origin')
+        if origin and origin not in ('http://' + self.headers.get('Host', ''), 'https://' + self.headers.get('Host', '')):
+            return self._send(403, {'ok': False, 'error': '仅限同源页面'})
+        app = self.app
+        if path.startswith('/experiment/sim/'):
+            path = path.replace('/experiment/sim/', '/experiment/', 1)
+            with app._sim_guard:
+                app = app.isolated_sim()
+            if not app:
+                return self._send(409, {'ok': False, 'active': False, 'error': '拟真尚未进入'})
+        rec = app.experiment
+        if not post and path == '/experiment/status':
+            return self._send(200, rec.status())
+        if not post or path not in ('/experiment/start', '/experiment/stop', '/experiment/events'):
+            return self._send(404, {'ok': False, 'error': '无此记录接口'})
+        if not 0 <= int(self.headers.get('Content-Length') or 0) <= 65536:
+            return self._send(413, {'ok': False, 'error': '事件批次过大'})
+        if self.headers.get_content_type() != 'application/json':
+            return self._send(415, {'ok': False, 'error': '仅接受 JSON'})
+        data = self._body()
+        if path == '/experiment/events':
+            return self._send(200, rec.browser(data.get('id'), data.get('events')))
+        operation = rec.start if path.endswith('/start') else lambda: rec.stop(data.get('id'))
+        try:
+            if app.sim_only:
+                with config_scope(app.workdir / 'config'):
+                    result = operation()
+            else:
+                result = operation()
+        except (ValueError, OSError) as exc:
+            return self._send(409, {**rec.status(), 'ok': False, 'error': str(exc)})
+        return self._send(200, result)
+
+    def _observe_request(self, path):
+        rec = self.app.experiment
+        if rec.current and not rec.current.finished.is_set():
+            self._experiment = rec
+            rec.begin(path, self.headers.get('X-Experiment-Action', ''), self.command)
 
     # -- 路由 -------------------------------------------------------------
     def do_GET(self) -> None:
         try:
-            self._route_get()
+            if self.app.sim_only:
+                with config_scope(self.app.workdir / "config"):
+                    self._route_get()
+            else:
+                self._route_get()
         except Exception as exc:
             self._send(500, {"ok": False, "error": str(exc)})
 
     def do_POST(self) -> None:
         try:
-            self._route_post()
+            if self.app.sim_only:
+                with config_scope(self.app.workdir / "config"):
+                    self._route_post()
+            else:
+                self._route_post()
         except ValueError as exc:
             self._send(400, {"ok": False, "error": str(exc)})
         except Exception as exc:
+            if getattr(self, '_experiment', None):
+                import traceback
+                self._experiment.http('http.exception', traceback.format_exc()[-2048:])
             self._send(500, {"ok": False, "error": str(exc)})
+
+    _SIM_GET = frozenset(("/arm/model", "/arm/cell", "/arm/state", "/arm/poses",
+                          "/arm/actions", "/arm/record", "/arm/trace/config",
+                          "/scene/state", "/teach/state", "/pen/state"))
+    _SIM_POST = frozenset(("/arm/poses", "/arm/poses/delete", "/arm/stop", "/arm/drag",
+                           "/arm/enable", "/arm/check", "/arm/joints", "/arm/text",
+                           "/arm/trace", "/arm/action", "/arm/home", "/arm/reset",
+                           "/arm/trace/config", "/arm/cable/mark", "/arm/record/start",
+                           "/arm/record/capture", "/arm/record/undo", "/arm/record/clear",
+                           "/arm/record/save", "/arm/record/delete", "/arm/record/play",
+                           "/teach/corner", "/teach/sim-corner", "/teach/solve", "/teach/apply", "/teach/forget",
+                           "/teach/clear", "/teach/height", "/pen/upright", "/pen/grasp",
+                           "/pen/tune", "/pen/calibrate", "/pen/verify", "/pen/state", "/action"))
+
+    def _sim_conflict(self, error: str = "拟真会话已失效，请重新进入") -> None:
+        return self._send(409, {"ok": False, "code": "sim_epoch_mismatch", "error": error})
+
+    def _route_sim(self, *, post: bool) -> None:
+        parent = self.app
+        original = self.path
+        local = original[len("/sim/api"):]
+        allowed = self._SIM_POST if post else self._SIM_GET
+        if local.split("?", 1)[0] not in allowed:
+            if post:
+                # Read the request body before replying so closing the socket does
+                # not discard the response on Windows. Never dispatch this path.
+                try:
+                    self._body()
+                except ValueError:
+                    pass
+            return self._send(404, {"ok": False, "error": "拟真接口不开放此操作"})
+        with parent._sim_guard:
+            child = parent.isolated_sim()
+            epoch = self.headers.get("X-Handlink-Sim-Epoch")
+            valid = bool(child and child.arm_sim and epoch and epoch == parent._sim_epoch)
+            if valid:
+                parent._sim_active += 1
+        if not valid:
+            if post:
+                try:
+                    self._body()
+                except ValueError:
+                    pass
+            return self._sim_conflict()
+        try:
+            self.app, self.path = child, local
+            with config_scope(child.workdir / "config"):
+                if post:
+                    return self._route_post()
+                return self._route_get()
+        finally:
+            self.app, self.path = parent, original
+            with parent._sim_guard:
+                parent._sim_active -= 1
 
     def _route_get(self) -> None:
         app = self.app
         path = self.path.split("?", 1)[0]
+        if path.startswith('/experiment/'):
+            return self._experiment_api(path, False)
+        if path.startswith("/sim/api/"):
+            return self._route_sim(post=False)
+        if self.headers.get('X-Experiment-Action'):
+            self._observe_request(path)
+        if app.sim_only and path.startswith(("/camera/", "/camera.mjpg", "/vision/",
+                                             "/audio/", "/glove/", "/ai/")):
+            return self._send(404, {"ok": False, "error": "纯拟真模式不访问实体采集或外部服务"})
         if path in ("/demo", "/demo/"):
             return self._send_html(webui.HTML)
         if path in ("/camera", "/camera/"):
@@ -2066,6 +2817,18 @@ class Handler(BaseHTTPRequestHandler):
                 "<script type=\"module\">", 1))
         if path in ("/vision", "/vision/"):
             return self._send_html(cubeui.HTML)
+        if path in ("/sim", "/sim/"):
+            # 拟真环境独立入口：常驻虚拟 Nova 5 的状态页 + 进出拟真 + 自检
+            return self._send_html(simview.HTML)
+        if path in ("/sim/debug", "/sim/debug/"):
+            # 拟真调试页 = arm3d 的拟真模式：所有按钮照旧，但驱动的是常驻拟真，
+            # 顶栏显示「拟真」而不是「真机」，真机确认弹窗全部跳过
+            return self._send_html(armview.HTML.replace(
+                "<script type=\"module\">",
+                "<script>window.SIM_MODE = true;</script>"
+                "<script type=\"module\">", 1))
+        if path == "/sim/state":
+            return self._send(200, app.sim_status())
         if path == "/vision/state":
             return self._send(200, app.cube.state())
         if path == "/vision/snapshot.png":
@@ -2128,6 +2891,8 @@ class Handler(BaseHTTPRequestHandler):
             area = teach_mod.load()
             poses = list(app._teach.get("poses") or [])
             active = teach_mod.is_active(area)
+            if area.corners and area.grip_model != (teach_mod.SIM_FIST if app.sim_only else ""):
+                active = {"active": False, "reason": "握笔模型不匹配，请重新示教两角"}
             body = {"ok": True, "area": area.as_dict(),
                     "steps": teach_mod.guide_steps_two(),
                     "next": (teach_mod.DIAG[len(poses)]
@@ -2142,28 +2907,22 @@ class Handler(BaseHTTPRequestHandler):
                     "problems": active.get("problems") or [],
                     "live": bool(app._arm_live()),
                     "dragging": bool(app._arm_dragging)}
+            if app.sim_only and area.grip_model == teach_mod.SIM_FIST:
+                body["area"]["tip_delta_mm"] = teach_mod.sim_tip_delta(area.rpy)
             # 教角时的实时「笔杆正不正」标记：真机在线就量当前法兰姿态的
             # 竖直偏差，网页上绿了才能记角（闸门在 /teach/corner 那边执行）。
             if app._arm_live():
                 try:
                     now = App._flange_pose([float(v) for v in app._arm_now()])
-                    body["tilt_now_deg"] = round(teach_mod.upright_deviation_deg(now), 2)
+                    body["tilt_now_deg"] = round(teach_mod.upright_deviation_deg(now, sim_fist=app.sim_only), 2)
+                    body["flange_tilt_deg"] = round(teach_mod.upright_deviation_deg(now), 2)
+                    body["tilt_axis"] = "+X" if app.sim_only else "+Z"
                     body["tilt_tol_deg"] = teach_mod.TILT_TOL_DEG
                 except (TypeError, ValueError, IndexError):
                     pass
             return self._send(200, body)
         if path == "/pen/state":
-            # 笔模型 + 手势种子 + 当前笔尖高度（真机在线时是真值，否则是模型）
-            body = pengrip.state()
-            try:
-                pose = App._flange_pose([float(v) for v in app._arm_now()])
-                body["current_pose"] = [round(v, 3) for v in pose]
-                body["current_tip_z"] = round(
-                    pengrip.tip_world(pose, pengrip.load().tip_tool)[2], 3)
-            except Exception:
-                pass
-            body["live"] = bool(app._arm_live())
-            return self._send(200, body)
+            return self._send(200, app._pen_state())
         if path == "/arm/state":
             return self._send(200, app.arm_snapshot())
         if path == "/arm/poses":
@@ -2223,9 +2982,11 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_bytes(target.read_bytes(), "audio/wav", name)
         if path in ("/plan", "/plan/"):
             page = Path(__file__).resolve().parent.parent / "docs" / "plan.html"
+            if not page.is_file():
+                page = Path(__file__).resolve().parent / "static" / "plan.html"
             if page.is_file():
                 return self._send_html(page.read_text(encoding="utf-8"))
-            return self._send(404, {"ok": False, "error": "docs/plan.html 不存在"})
+            return self._send(404, {"ok": False, "error": "上手清单未随服务安装"})
         if path in ("/health", "/"):
             return self._send(200, app.health())
         if path == "/limits":
@@ -2266,8 +3027,71 @@ class Handler(BaseHTTPRequestHandler):
     def _route_post(self) -> None:
         app = self.app
         path = self.path.split("?", 1)[0]
+        if path.startswith('/experiment/'):
+            return self._experiment_api(path, True)
+        if path.startswith("/sim/api/"):
+            return self._route_sim(post=True)
+        if not path.startswith('/sim/'):
+            self._observe_request(path)
+        if app.sim_only and (path in ("/arm/attach", "/hand/attach", "/ai") or path.startswith(
+                ("/camera/", "/vision/", "/audio/", "/glove/", "/scene/"))):
+            return self._send(404, {"ok": False, "error": "纯拟真模式不开放此操作"})
         data = self._body()
+        if path.startswith(("/arm/", "/teach/", "/pen/")):
+            for flag in ("apply", "force"):
+                if flag in data and type(data[flag]) is not bool:
+                    return self._send(400, {"ok": False, "error": f"{flag} 必须是 JSON 布尔值"})
 
+        mode = str(data.get("sim") or "").strip().lower()
+        physics = mode == "physics"
+        if (app.sim_only and path in ("/arm/trace", "/arm/text") and data.get("apply") is True
+                and not physics and not isinstance(data.get("preview_token"), str)):
+            return self._send(400, {"ok": False, "error": "请先预览并提交当前书写计划"})
+        if mode and path.startswith("/arm/") and (not physics or path != "/arm/trace"):
+            return self._send(400, {"ok": False, "error": "此接口不支持物理回放；未执行运动"})
+        exclusive = (path in {"/arm/attach", "/arm/enable", "/arm/drag", "/arm/clear",
+                              "/arm/speed", "/hand/attach", "/hand/enable", "/pen/grasp",
+                              "/pen/tune", "/action", "/teach/sim-corner", "/arm/trace/config",
+                              "/teach/solve", "/teach/apply", "/teach/forget", "/teach/height",
+                              "/teach/clear", "/pen/calibrate", "/pen/upright"} or
+                     (data.get("apply") is True and not (path == "/arm/trace" and physics) and
+                      path in {"/arm/joints", "/arm/action", "/arm/home", "/arm/reset",
+                               "/arm/record/play", "/arm/text", "/arm/trace"}))
+        if not exclusive:
+            if path not in ("/arm/text", "/arm/trace") or physics:
+                return self._dispatch_post(app, path, data)
+            with app._dispatch_lock:
+                app._request_motion.preview_key = app._trace_signing_key
+            try:
+                return self._dispatch_post(app, path, data)
+            finally:
+                del app._request_motion.preview_key
+        with app._dispatch_lock:
+            busy = app._device_request_active or app._trace_job is not None or app._stopping_arm
+            if not busy:
+                app._device_request_active = True
+                app._sim_corner_target = None
+                if path == "/teach/sim-corner" or (path.startswith("/arm/") and path not in
+                                                    ("/arm/attach", "/arm/trace/config")):
+                    endpoint = (("127.0.0.1", app.arm_port) if app.arm_sim else
+                                (app.arm_ip, arm_mod.CONTROL_PORT))
+                    app._device_job = _TraceJob(uuid.uuid4().hex, app.arm_feed, endpoint)
+        if busy:
+            return self._send(409, {"ok": False, "code": "arm_busy", "error": "另一设备操作正在处理"})
+        app._request_motion.job = app._device_job
+        try:
+            if path in ("/teach/solve", "/teach/apply", "/teach/forget", "/teach/height",
+                        "/pen/calibrate", "/pen/upright"):
+                with app._dispatch_lock:
+                    app._trace_signing_key = os.urandom(32)
+            return self._dispatch_post(app, path, data)
+        finally:
+            app._request_motion.job = None
+            with app._dispatch_lock:
+                app._device_job = None
+                app._device_request_active = False
+
+    def _dispatch_post(self, app: App, path: str, data: Dict[str, Any]) -> None:
         if path == "/hand/attach":
             raw_id = data.get("hand_id")
             if isinstance(raw_id, str):
@@ -2434,6 +3258,9 @@ class Handler(BaseHTTPRequestHandler):
             result = app.run_action(str(data.get("name", "")))
             return self._send(200 if result["ok"] else 422, result)
 
+        if path == "/hand/resume":
+            result = app.resume_hand()
+            return self._send(200 if result.get("ok") else 409, result)
         if path == "/stop":
             return self._send(200, app.stop())
 
@@ -2541,31 +3368,59 @@ class Handler(BaseHTTPRequestHandler):
                                       force=bool(data.get("force", False)),
                                       strokes=shots,
                                       hand_pose=data.get("hand_pose"),
-                                      sim=data.get("sim"))
+                                      sim=data.get("sim"), preview_token=data.get("preview_token"))
             except (TypeError, ValueError) as exc:
                 return self._send(400, {"ok": False, "error": f"参数不对：{exc}"})
             return self._send(200 if result.get("ok") else 422, result)
 
         if path == "/pen/state":
-            # 笔模型 + 手势种子：{"tip_tool":[...],"extend_mm":..,"source":..}
-            body = pengrip.state()
-            now = [float(v) for v in self._arm_now()]
-            try:
-                body["current_pose"] = [round(v, 3) for v in self._flange_pose(now)]
-                body["current_tip_z"] = round(pengrip.tip_world(
-                    self._flange_pose(now), pengrip.load().tip_tool)[2], 3)
-            except Exception:
-                pass
-            body["live"] = bool(app._arm_live())
-            return self._send(200, body)
+            return self._send(200, app._pen_state())
+
+        if path == "/teach/sim-corner":
+            if not app.sim_only or not app.arm_sim:
+                return self._send(404, {"ok": False, "error": "仅隔离拟真工作台可用"})
+            corner = data.get("corner")
+            if corner not in ("tl", "br"):
+                return self._send(400, {"ok": False, "error": "请选择模拟左上角或右下角"})
+            seed = list(trace2d.DEFAULT.seed_joints)
+            reference = App._flange_pose(seed)[:3] + list(teach_mod.SIM_RPY)
+            sign = 1 if corner == "tl" else -1
+            for scale in (1.0, 0.6, 0.35):
+                pose = [reference[0] + 70 * sign * scale, reference[1] + 45 * sign * scale,
+                        *reference[2:]]
+                target = kin._ik_once(pose, seed, iters=120)
+                if target is not None:
+                    result = app.arm_move(target, apply=True, timeout=12.0)
+                    with app._dispatch_lock:
+                        job = app._device_job
+                        if result.get("moved") and job and not job.cancelled.is_set():
+                            app._sim_corner_target = (job.feed, corner, result.get("joints", target))
+                    return self._send(200 if result.get("ok") else 422, {**result, "corner": corner})
+            return self._send(422, {"ok": False, "error": "模拟纸角暂不可达"})
 
         if path == "/teach/corner":
+            if app.sim_only and data.get("pose") is not None:
+                return self._send(400, {"ok": False, "error": "拟真记角必须使用设备反馈"})
             # 记一个角：现场掰到纸的某个角、笔尖刚好碰到纸面，然后调这个。
             # 不给 pose 就取「现在这个姿态」——拖动示教掰完正好直接记。
             raw = data.get("pose")
+            live = app._arm_live()
             if raw is None:
-                pose = App._flange_pose([float(v) for v in app._arm_now()])
+                feed = app.arm_feed
+                if not live or feed is None:
+                    return self._send(409, {"ok": False, "error": "没有新鲜机械臂反馈，未记录纸角"})
+                try:
+                    frame = feed.snapshot()
+                    pose = [float(v) for v in frame["ToolVectorActual"]]
+                    joints_now = [round(float(v), 3) for v in frame["QActual"]]
+                except (arm_feed.FeedbackError, KeyError, TypeError, ValueError):
+                    return self._send(409, {"ok": False, "error": "反馈缺少有效位姿或关节角，未记录纸角"})
+                if feed is not app.arm_feed or not app._arm_live():
+                    return self._send(409, {"ok": False, "error": "记录期间反馈通路发生变化，未记录纸角"})
+                source = "robot"
             else:
+                joints_now = None
+                source = "manual"
                 try:
                     pose = [float(v) for v in raw]
                 except (TypeError, ValueError):
@@ -2574,19 +3429,31 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(400, {"ok": False, "error": "pose 需要 6 个数"})
             # 竖直闸门（2026-12-09 加）：教角那一刻就看笔杆竖不竖，
             # 歪的超容差直接拒——歪 rpy 进了 tool_rpy，字就跟着歪。
-            tilt_err = teach_mod.upright_reject(pose)
+            tilt_err = teach_mod.upright_reject(pose, sim_fist=app.sim_only)
+            app.experiment.event('teach.upright', source=source, pose=pose, joints=joints_now,
+                                 controller_time=frame.get('TimeStamp') if raw is None else None,
+                                 rejection=tilt_err, tolerance=teach_mod.TILT_TOL_DEG)
             if tilt_err:
                 return self._send(422, {
                     "ok": False, "error": tilt_err, "stage": "upright",
-                    "tilt_deg": round(teach_mod.upright_deviation_deg(pose), 2),
+                    "tilt_deg": round(teach_mod.upright_deviation_deg(pose, sim_fist=app.sim_only), 2),
                     "tol_deg": teach_mod.TILT_TOL_DEG})
             # **同时**记关节角。上位机 30004 里 QActual 和 Pose 是一起给的，
             # 只记位姿就丢掉了「掰到那儿时是哪一支解」——规划时反解会乱跳。
-            joints_now = [round(float(v), 3) for v in app._arm_now()]
-            session = teach_mod.add_corner_two(app._teach, pose, joints_now)
-            app._teach = session if session.get("ok") else app._teach
-            session["source"] = "robot" if app._arm_live() else "model"
-            session["live"] = bool(app._arm_live())
+            with app._dispatch_lock:
+                if app.sim_only:
+                    target = app._sim_corner_target
+                    expected = "tl" if not app._teach.get("poses") else "br"
+                    if (app._device_request_active or app._trace_job or not target or
+                            target[0] is not app.arm_feed or target[1] != expected or
+                            len(joints_now) != 6 or not all(math.isfinite(q) and abs(q - t) <= 1.5
+                                                          for q, t in zip(joints_now, target[2]))):
+                        return self._send(409, {"ok": False, "error": "请重新移动到当前模拟纸角，再记录"})
+                    app._sim_corner_target = None
+                session = teach_mod.add_corner_two(app._teach, pose, joints_now)
+                app._teach = session if session.get("ok") else app._teach
+            session["source"] = source
+            session["live"] = source == "robot"
             return self._send(200 if session.get("ok") else 422, session)
 
         if path == "/teach/clear":
@@ -2604,6 +3471,8 @@ class Handler(BaseHTTPRequestHandler):
             if len(area.corners) != 4:
                 out["error"] = "还没标定过工作区：先教左上、右下两个角"
                 return self._send(422, out)
+            if area.grip_model != (teach_mod.SIM_FIST if app.sim_only else ""):
+                return self._send(422, {"ok": False, "error": "握笔模型不匹配，请重新示教两角"})
             updates = teach_mod.config_for(area)
             # 调用方可以顺带改纸的参数，但**开关不给覆盖**——
             # 那两个开关和教出来的数据是一套的，单独关掉一定出错。
@@ -2645,24 +3514,32 @@ class Handler(BaseHTTPRequestHandler):
             # 所以高度 = 此刻的法兰 z，**不需要标笔尖**。
             # 工作区已标定就直接更新它的 flange_z 并重写参数；
             # 没标定就只回高度，等第 1 步做完随工作区一起生效。
-            if not app._arm_live():
-                return self._send(422, {"ok": False,
-                                        "error": "真机不在线：写字高度要用真机拖动示教来定"})
-            pose = App._flange_pose([float(v) for v in app._arm_now()])
+            feed = app.arm_feed
+            if feed is None or not app._arm_live():
+                return self._send(409, {"ok": False,
+                                        "error": "没有新鲜机械臂反馈，未记录写字高度"})
+            try:
+                pose = [float(v) for v in feed.snapshot()["ToolVectorActual"]]
+            except (arm_feed.FeedbackError, KeyError, TypeError, ValueError):
+                return self._send(409, {"ok": False, "error": "未读到有效法兰位姿"})
+            if feed is not app.arm_feed or not app._arm_live() or len(pose) != 6 or not all(map(math.isfinite, pose)):
+                return self._send(409, {"ok": False, "error": "反馈无效或通路已变化，未记录写字高度"})
             # 竖直闸门：写字高度和教角是同一个前提（笔杆竖直，偏移才是常数）
-            tilt_err = teach_mod.upright_reject(pose)
+            tilt_err = teach_mod.upright_reject(pose, sim_fist=app.sim_only)
             if tilt_err:
                 return self._send(422, {
                     "ok": False, "error": tilt_err, "stage": "upright",
-                    "tilt_deg": round(teach_mod.upright_deviation_deg(pose), 2),
+                    "tilt_deg": round(teach_mod.upright_deviation_deg(pose, sim_fist=app.sim_only), 2),
                     "tol_deg": teach_mod.TILT_TOL_DEG})
-            z = float(pose[2])
+            z = teach_mod.sim_contact_pose(pose)[2] if app.sim_only else float(pose[2])
             out: Dict[str, Any] = {"ok": True, "flange_z": round(z, 2),
-                                   "tilt_deg": round(teach_mod.upright_deviation_deg(pose), 2),
+                                   "tilt_deg": round(teach_mod.upright_deviation_deg(pose, sim_fist=app.sim_only), 2),
                                    "live": True}
             area = teach_mod.load()
             if len(area.corners) == 4:
-                area.flange_z = z
+                if area.grip_model != (teach_mod.SIM_FIST if app.sim_only else ""):
+                    return self._send(422, {"ok": False, "error": "握笔模型不匹配，请重新示教两角"})
+                area = dataclasses.replace(area, flange_z=z)
                 teach_mod.save(area)
                 try:
                     cfg = trace2d.save_config(teach_mod.config_for(area))
@@ -2688,6 +3565,7 @@ class Handler(BaseHTTPRequestHandler):
                 poses,
                 aspect=(None if aspect in (None, "") else float(aspect)),
                 joints=app._teach.get("joints") or None,
+                sim_fist=app.sim_only,
                 name=str(data.get("name") or "direct"),
                 note=str(data.get("note") or ""))
             if out.get("ok") and data.get("save", True):
@@ -2699,6 +3577,7 @@ class Handler(BaseHTTPRequestHandler):
                     attitude_spread_deg=raw["attitude_spread_deg"],
                     rpy=tuple(raw["rpy"]),
                     seed_joints=tuple(out.get("seed_joints") or ()),
+                    grip_model=raw["grip_model"],
                     canvas_top_is_far=raw["canvas_top_is_far"],
                     mirror_x=raw["mirror"]["x"],
                     mirror_y=raw["mirror"]["y"],
@@ -2709,12 +3588,15 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     cfg = trace2d.save_config(teach_mod.config_for(area))
                     out["config"] = cfg.as_dict()
-                    out["problems"] = teach_mod.is_active(
-                        area, cfg).get("problems") or []
+                    status = teach_mod.is_active(area, cfg)
+                    out["problems"] = status.get("problems") or []
+                    out["applied"] = bool(status.get("active"))
                 except (OSError, TypeError, ValueError) as exc:
+                    out["applied"] = False
                     out.setdefault("warnings", []).append(
                         "工作区存好了，但参数文件没写进去：%s" % exc)
-                app._teach = teach_mod.empty_session_two()
+                if out["applied"]:
+                    app._teach = teach_mod.empty_session_two()
             return self._send(200 if out.get("ok") else 422, out)
 
         if path == "/pen/calibrate":
@@ -2774,7 +3656,7 @@ class Handler(BaseHTTPRequestHandler):
             # 验一次：{"pose":[...],"expect_tip_z":0}；pose 不给就取当前姿态
             raw = data.get("pose")
             if raw is None:
-                raw = self._flange_pose([float(v) for v in self._arm_now()])
+                raw = App._flange_pose([float(v) for v in app._arm_now()])
             try:
                 pose = [float(v) for v in raw]
             except (TypeError, ValueError):
@@ -2783,18 +3665,26 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"ok": False, "error": "pose 需要 6 个数"})
             expect = data.get("expect_tip_z")
             if expect in (None, ""):
-                expect = trace2d.config_from_env().paper_z
-            return self._send(200, pengrip.verify(pengrip.load(), pose,
-                                                  float(expect)))
+                cfg = trace2d.config_from_env()
+                expect = cfg.paper_z
+                if app.sim_only and cfg.z_is_flange:
+                    expect += teach_mod.sim_tip_delta([cfg.tool_roll, cfg.tool_pitch, cfg.tool_yaw])[2]
+            grip = (pengrip.PenGrip(tip_tool=teach_mod.SIM_TIP_MM, axis=(-1, 0, 0))
+                    if app.sim_only else pengrip.load())
+            return self._send(200, pengrip.verify(grip, pose, float(expect)))
 
         if path == "/pen/tune":
             # 逐指慢合，用接触位置反推握姿（算法微调）：
             #   {"step_deg":6,"overlap_deg":4,"apply":true,"fingers":[102,103]}
-            # apply=True 才会真的动手；否则只探测、只回结论。
+            # 探测本身会开合手指，不能作为无副作用预览。
+            if data.get("apply") is not True:
+                return self._send(400, {"ok": False, "applied": False,
+                                        "error": "握姿探测会移动手指，须显式确认执行"})
             try:
                 fingers = data.get("fingers")
+                hand = app.guarded_hand()
                 out = pengrip.tune_grasp(
-                    app.bus,
+                    hand,
                     fingers=(None if not fingers else [int(v) for v in fingers]),
                     step_deg=float(data.get("step_deg", 6.0)),
                     start_angle=float(data.get("start_angle", 0.0)),
@@ -2806,7 +3696,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(400, {"ok": False, "error": f"参数不对：{exc}"})
             out["applied"] = False
             if out.get("ok") and data.get("apply"):
-                res = pengrip.apply_pose(app.bus, {int(k): float(v)
+                res = pengrip.apply_pose(hand, {int(k): float(v)
                                                   for k, v in out["pose"].items()})
                 out["applied"] = bool(res.get("ok"))
                 if not res.get("ok"):
@@ -2837,7 +3727,7 @@ class Handler(BaseHTTPRequestHandler):
                         else dict(pengrip.PEN_POSE_SEED))
             except (AttributeError, TypeError, ValueError):
                 return self._send(400, {"ok": False, "error": "pose 要是 {电机号: 角度}"})
-            res = pengrip.apply_pose(app.bus, pose)
+            res = pengrip.apply_pose(app.guarded_hand(), pose)
             return self._send(200 if res.get("ok") else 422, res)
 
         if path == "/arm/text":
@@ -2872,7 +3762,7 @@ class Handler(BaseHTTPRequestHandler):
                                        closed=False,
                                        speed=data.get("speed"),
                                        force=bool(data.get("force", False)),
-                                       strokes=plan.get("_strokes"))
+                                       strokes=plan.get("_strokes"), preview_token=data.get("preview_token"))
             except (TypeError, ValueError) as exc:
                 return self._send(400, {"ok": False, "error": f"参数不对：{exc}"})
             result["text"] = text
@@ -2886,6 +3776,8 @@ class Handler(BaseHTTPRequestHandler):
                 cfg = trace2d.save_config(data)
             except (OSError, TypeError, ValueError) as exc:
                 return self._send(400, {"ok": False, "error": f"参数不对：{exc}"})
+            with app._dispatch_lock:
+                app._trace_signing_key = os.urandom(32)
             return self._send(200, {"ok": True, **cfg.as_dict(),
                                     "params": list(trace2d.PARAM_SPECS),
                                     "config_path": str(trace2d.config_path())})
@@ -3013,7 +3905,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/arm/attach":
             ip = str(data.get("ip") or app.arm_ip or "192.168.5.1")
-            app.close_arm()
+            # 用 detach 而不是 close：常驻拟真不能被重连真机顺手杀掉
+            app.detach_arm()
             ok = app.attach_arm(ip)
             return self._send(200 if ok else 503,
                               {"ok": ok, "ip": ip, "error": app.arm_error})
@@ -3038,6 +3931,62 @@ class Handler(BaseHTTPRequestHandler):
             result = app.arm_drag(bool(on))
             code = 200 if result.get("ok") else (503 if not result.get("online", True) else 422)
             return self._send(code, result)
+
+        if path == "/sim/enter":
+            with app._sim_guard:
+                child = app.isolated_sim(create=True)
+                if child.arm_sim and not child._arm_live():
+                    if app._sim_active:
+                        return self._send(409, {"ok": False, "code": "sim_busy",
+                                                "error": "拟真请求仍在运行，暂不能恢复反馈"})
+                    child.detach_arm()
+                    child._sim_corner_target = None
+                    child._teach = teach_mod.empty_session_two()
+                    child._trace_signing_key = os.urandom(32)
+                    app._sim_epoch = None
+                if not child.attach_sim_arm():
+                    return self._send(503, {"ok": False, "error": child.arm_error
+                                            or "拟真反馈接入失败"})
+                if not app._sim_epoch:
+                    app._sim_epoch = uuid.uuid4().hex
+                return self._send(200, app.sim_status())
+
+        if path == "/sim/exit":
+            with app._sim_guard:
+                supplied = self.headers.get("X-Handlink-Sim-Epoch")
+                if supplied is not None and supplied != app._sim_epoch:
+                    return self._sim_conflict()
+                if app._sim_active:
+                    return self._send(409, {"ok": False, "code": "sim_busy",
+                                            "error": "拟真请求仍在运行，停止或等待完成后再退出"})
+                child = app.isolated_sim()
+                was_sim = bool(child and child.arm_sim)
+                if was_sim:
+                    child.detach_arm()
+                    child._sim_corner_target = None
+                    child._teach = teach_mod.empty_session_two()
+                    with child._dispatch_lock:
+                        child._trace_signing_key = os.urandom(32)
+                app._sim_epoch = None
+                return self._send(200, {**app.sim_status(), "was_sim": was_sim,
+                                        "note": "已退出拟真；主设备通路未改变"})
+
+        if path == "/sim/selfcheck":
+            with app._sim_guard:
+                supplied = self.headers.get("X-Handlink-Sim-Epoch")
+                if supplied is not None and supplied != app._sim_epoch:
+                    return self._sim_conflict()
+            # 自检独占一个短生命周期的模拟器，不改变练习实例的速度或姿态。
+            with _SimDirectory(prefix="handlink-selfcheck-") as directory:
+                root = Path(directory)
+                with config_scope(root / "config"):
+                    check = App(bus_mod.open_sim(), root=root / "data", workdir=root, sim_only=True)
+                    try:
+                        out = check.sim_selfcheck()
+                    finally:
+                        check.close_arm()
+                        check.bus.close()
+            return self._send(200 if out.get("ok") else 422, out)
 
         if path == "/scene/calibrate":
             pixels = data.get("pixels") or []
@@ -3323,7 +4272,10 @@ def serve_parser() -> argparse.ArgumentParser:
 
 def main(argv: Optional[List[str]] = None) -> int:  # pragma: no cover - 起服务
     """``python -m handlink.service``：和 ``handlink serve`` 同一套开关。"""
-    args = serve_parser().parse_args(argv)
+    parser = serve_parser()
+    args = parser.parse_args(argv)
+    if args.sim_arm and (args.bus_name == "can" or args.arm):
+        parser.error("--sim-arm 不能与 --bus can 或 --arm 同用")
     if args.bus_name == "can":
         from .canbus import DEFAULT_DLL, CanBus
 
@@ -3332,9 +4284,10 @@ def main(argv: Optional[List[str]] = None) -> int:  # pragma: no cover - 起服�
         hand_bus.open()
     else:
         hand_bus = bus_mod.open_sim()
-    app = App(hand_bus, root=Path(args.root) if args.root else None,
-              points_dir=Path(args.points_dir) if args.points_dir else None,
-              physics_sim=bool(args.sim_physics))
+    app = (App.pure_sim(hand_bus, physics_sim=args.sim_physics) if args.sim_arm else
+           App(hand_bus, root=Path(args.root) if args.root else None,
+               points_dir=Path(args.points_dir) if args.points_dir else None,
+               physics_sim=args.sim_physics))
     if args.sim_arm:
         if app.attach_sim_arm():
             print(f"协作臂:   仿真 VirtualDobot 已启动"

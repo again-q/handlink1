@@ -28,6 +28,8 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+from .config_scope import scoped_path
+
 #: hanzi-writer-data 的版本和地址模板。换源只改这一行。
 VERSION = "2.0.1"
 CDN = "https://unpkg.com/hanzi-writer-data@%s/%%s.json" % VERSION
@@ -45,12 +47,15 @@ ENV_DIR = "HANDLINK_HANZI_DIR"
 
 
 def cache_dir() -> Path:
-    """缓存落到哪：环境变量 → 家目录 → 仓库内（家目录不可写时）。
+    """缓存目录：拟真隔离目录，或环境变量 → 家目录 → 仓库内。
 
     最后那个兜底是必须的：本机沙箱只允许写工作区，``~/.handlink`` 会被拒
     （实测 WinError 5）。不兜底的话，「写缓存失败」会被误当成「下载失败」，
     报出来的错误是 403/超时，和真正的原因差十万八千里。
     """
+    isolated = scoped_path("hanzi")
+    if isolated is not None:
+        return isolated
     env = os.environ.get(ENV_DIR)
     if env:
         return Path(env)
@@ -73,15 +78,25 @@ def _urls(char: str) -> List[str]:
 
 
 def load_raw(char: str, timeout: float = 15.0) -> Dict[str, Any]:
-    """取一个字的原始 JSON：先看缓存，没有再下载（多个源依次试）。"""
+    """取一个字的原始 JSON：先看缓存，非拟真模式才允许下载。"""
     if len(char) != 1:
         raise ValueError("一次只能取一个汉字，收到：%r" % (char,))
-    path = cache_dir() / ("%s.json" % char)
+    name = "%s.json" % char
+    isolated = scoped_path("hanzi", name)
+    path = isolated or cache_dir() / name
     if path.is_file():
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isolated is None or isinstance(raw, dict):
+                return raw
         except (OSError, ValueError):
-            pass                      # 缓存坏了就重新下
+            pass
+    if isolated is not None:
+        # Small original centerline fixture: horizontal first, vertical second.
+        # The simulator can practice without downloading a font or using live data.
+        if char == "十" and not path.exists():
+            return {"medians": [[[270, 540], [730, 540]], [[500, 780], [500, 280]]]}
+        raise RuntimeError(f"拟真离线模式：缺少或无法读取「{char}」的笔顺；可先用示例「十」")
     last: Optional[Exception] = None
     for url in _urls(char):
         try:
@@ -160,9 +175,23 @@ def text_strokes(text: str, cfg: Any = None,
     chars = [c for c in str(text) if not c.isspace()]
     if not chars:
         return []
-    x0, x1 = conf.region_x
-    y0, y1 = conf.region_y
-    width, depth = x1 - x0, y1 - y0
+
+    # 用四点工作区标定过纸面时，纸不是手填的 region 矩形：字号必须按纸的
+    # 实际宽高排，文字要落在纸面中央。否则大可达区（740×300）会盖住
+    # 实际那张 136×96 的纸，预览和书写会跑到纸外。
+    area = None
+    if getattr(conf, "workarea_quad", True):
+        from . import teach
+        saved = teach.load()
+        if len(saved.corners) == 4 and saved.width_mm > 0 and saved.height_mm > 0:
+            area = saved
+    if area is not None:
+        width, depth = area.width_mm, area.height_mm
+    else:
+        x0, x1 = conf.region_x
+        y0, y1 = conf.region_y
+        width, depth = x1 - x0, y1 - y0
+
     n = len(chars)
     # 字号不能超过「可达区里放得下」的尺寸：横向要能塞下 n 个字 + 间距，
     # 纵向不能超出可达深度。
@@ -170,6 +199,32 @@ def text_strokes(text: str, cfg: Any = None,
     em = float(em_mm if em_mm else min(DEFAULT_EM_MM, depth))
     em = max(10.0, min(em, limit_w, depth))
     total_w = em * n + gap_mm * (n - 1)
+
+    if area is not None:
+        # 画布归一化坐标 (u,v) 直接就覆盖整张纸：u=0..1 是纸宽，v=0..1
+        # 是纸高（从上到下）。字号换成画布单位后，直接以纸面中心排版。
+        em_u, em_v = em / width, em / depth
+        gap_u = gap_mm / width
+        total_u = em_u * n + gap_u * (n - 1)
+        if align == "left":
+            left_u = 0.0
+        elif align == "right":
+            left_u = 1.0 - total_u
+        else:
+            left_u = (1.0 - total_u) / 2.0
+        v_bottom = 0.5 + em_v / 2.0
+        result: List[List[List[float]]] = []
+        for i, ch in enumerate(chars):
+            raw = raw_of(ch) if raw_of else load_raw(ch)
+            for stroke in strokes_of(ch, raw):
+                pts = []
+                for u, v in stroke:
+                    # 字形数据 v 越大越靠字顶；画布 v 从上往下，所以要反一下。
+                    pts.append([left_u + i * (em_u + gap_u) + u * em_u,
+                                v_bottom - v * em_v])
+                result.append(pts)
+        return result
+
     if align == "left":
         left = x0
     elif align == "right":

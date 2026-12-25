@@ -187,7 +187,7 @@ class FakeRobot:
         self.commands.append("MovJ")
         if self.feed is not None:
             self.feed.joints = [float(v) for v in joints]
-        return {"ok": True, "joints": list(joints)}
+        return {"ok": True, "joints": list(joints), "arrived": wait}
 
     def stop(self):
         self.commands.append("Stop")
@@ -269,6 +269,14 @@ class TestService(unittest.TestCase):
         # 做完回到起点
         self.assertEqual([round(v, 3) for v in self.feed.joints],
                          [round(v, 3) for v in READY])
+
+    def test_action_aborts_before_next_stage_when_arrival_unconfirmed(self):
+        with mock.patch.object(FakeRobot, "move_joints", return_value={"arrived": False}) as move:
+            result = self.app.arm_action("wave", apply=True, start=READY, cycles=2,
+                                         force=True, lift_ms=100, beat_ms=100)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("未确认到达", result["error"])
+        move.assert_called_once()
 
     def test_gate_failure_stops_with_stop(self):
         """第二段被闸门拦下：不发后面的 MovJ，并且 Stop() 停住。"""

@@ -12,7 +12,7 @@ import shutil
 import unittest
 from pathlib import Path
 
-from handlink import pengrip, teach, trace2d
+from handlink import hanzi, pengrip, teach, trace2d
 
 
 _SCRATCH = None
@@ -225,6 +225,26 @@ class TestTwoPoint(unittest.TestCase):
         self.assertFalse(teach.solve_two(self._pair(0.0)[:1])["ok"])
         self.assertFalse(teach.solve_two(self._pair(0.0) * 2)["ok"])
 
+    def test_negative_dy_keeps_both_recorded_corners(self):
+        """右下角在左上的下方（dy<0）时，高度方向不能翻过去。
+
+        模拟角的 tl=(+70,+45)、br=(-70,-45) 就是这种情况；旧实现把 vy 又乘了
+        y_dir=-1，整张纸跑到了另一侧，教的 br 根本不在四边形里。
+        """
+        for deg in (-90.0, -150.0, 200.0, 280.0):
+            poses = self._pair(deg)
+            self.assertLess(poses[1][1] - poses[0][1], 0.0, deg)
+            o = teach.solve_two(poses, aspect=self.W / self.H)
+            self.assertTrue(o["ok"], deg)
+            self.assertAlmostEqual(o["width_mm"], self.W, places=6)
+            self.assertAlmostEqual(o["height_mm"], self.H, places=6)
+            corners = o["area"]["corners"]
+            # corners = tl, tr, br, bl；给定的 tl 和 br 必须原样出现在对角位置
+            self.assertAlmostEqual(corners[0][0], poses[0][0], delta=0.01)
+            self.assertAlmostEqual(corners[0][1], poses[0][1], delta=0.01)
+            self.assertAlmostEqual(corners[2][0], poses[1][0], delta=0.01)
+            self.assertAlmostEqual(corners[2][1], poses[1][1], delta=0.01)
+
     def test_seed_is_recorded_for_planning(self):
         """教点时的**关节角**要存下来——规划时它才是最靠谱的反解种子。"""
         from handlink import kin, trace2d
@@ -296,6 +316,39 @@ class TestSeedSanity(unittest.TestCase):
         o = teach.solve_two(poses, aspect=1.4, joints=[j0, j0])
         for a, b in zip(o["seed_joints"], j0):
             self.assertAlmostEqual(a, b, places=2)
+
+
+class TestTextOnTaughtPaper(unittest.TestCase):
+    """文字预览要排在真正教过的纸面上，而不是默认 740×300 可达区中央。"""
+
+    RAW = {"character": "十",
+           "medians": [[[100, 500], [900, 500]], [[500, 100], [500, 900]]],
+           "strokes": []}
+
+    def test_text_is_centered_on_the_taught_quad(self):
+        corners = ((54.0, -354.0, 488.0), (-82.0, -348.0, 488.0),
+                   (-86.0, -445.0, 488.0), (49.0, -451.0, 488.0))
+        area = teach.WorkArea(corners=corners, flange_z=488.0, rpy=(180.0, 0.0, 0.0))
+        path = teach.area_path()
+        try:
+            teach.save(area)
+            cfg = trace2d.DEFAULT
+            strokes = hanzi.text_strokes("十", cfg, em_mm=30.0,
+                                        raw_of=lambda _ch: self.RAW)
+            pts = [trace2d.canvas_to_paper(u, v, cfg) for s in strokes for u, v in s]
+            cx = sum(c[0] for c in corners) / 4.0
+            cy = sum(c[1] for c in corners) / 4.0
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            self.assertAlmostEqual((min(xs) + max(xs)) / 2.0, cx, delta=1.0)
+            self.assertAlmostEqual((min(ys) + max(ys)) / 2.0, cy, delta=1.0)
+            self.assertAlmostEqual(max(xs) - min(xs), 30.0 * 0.8, delta=1.0)
+            self.assertAlmostEqual(max(ys) - min(ys), 30.0 * 0.8, delta=1.0)
+        finally:
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
 
 
 class TestUprightGate(unittest.TestCase):

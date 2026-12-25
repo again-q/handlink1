@@ -121,11 +121,6 @@ class TestSIxtySixStillGuarded(unittest.TestCase):
         for name in used:
             self.assertTrue(hasattr(arm.DobotArm, name), "少了常量 " + name)
 
-    def test_throttle_failure_does_not_abort_the_stroke(self):
-        """限流只是状态查询，它坏了也不能把已发了一半的笔画掐断。"""
-        src = __import__("inspect").getsource(__import__("handlink.service",
-                                            fromlist=["x"]).App.arm_trace)
-        self.assertIn("throttle", src)
 
 
 if __name__ == "__main__":

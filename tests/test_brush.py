@@ -190,9 +190,10 @@ class TestBrushGeometry(unittest.TestCase):
         self.assertEqual(plan["report"]["brush"]["n_lead"], 1)
         self.assertEqual(plan["report"]["brush"]["n_retract"], 2)
         di = kinds.index("down")
-        # down 点后第一个 write 点是第二笔加密头的第一点；落笔点在它后方 ≈ lead + 4mm
+        self.assertEqual(kinds[di + 1], "write")
         gap = math.dist(pts[di], pts[di + 1])
-        self.assertGreater(gap, BRUSH_CFG.brush_lead_mm)
+        self.assertAlmostEqual(gap, BRUSH_CFG.brush_lead_mm, delta=0.05)
+        self.assertEqual(plan["stroke_of"][di + 1], 1)
         # 落笔点深按到底（顿笔）
         self.assertAlmostEqual(plan["steps"][di]["z"],
                                trace2d.DEFAULT.paper_z - BRUSH_CFG.brush_press_mm,
@@ -261,6 +262,7 @@ class _FakeRobot:
 
     def move_joints(self, q, wait=True, timeout=20.0):
         _FakeRobot.movj += 1
+        return {"arrived": wait}
 
     def move_l(self, pose, wait=True, timeout=30.0):
         pass

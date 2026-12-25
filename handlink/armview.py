@@ -259,6 +259,56 @@ details.adv>summary:hover{color:#fff}
   .flash{animation:fl 1.6s ease-out}
   @keyframes fl{0%{box-shadow:0 0 0 0 #7c5cffaa}70%{box-shadow:0 0 0 6px #7c5cff00}
                 100%{box-shadow:0 0 0 0 #7c5cff00}}
+  :root{--dim2:#a0adca;--line:#344669}
+  html,body{min-height:100%;height:auto}
+  body{display:block;overflow:auto;font-size:14px}
+  header{display:block;padding:14px clamp(12px,2.5vw,32px)}
+  .global-nav,.source-row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+  .global-nav{margin-bottom:12px}
+  .global-nav a,.skip{color:#c1d9ff;padding:7px 9px;border-radius:5px}
+  .global-nav a[aria-current=page]{background:#263d65;color:#fff}
+  .skip:not(:focus){position:absolute;top:-100px}
+  header h1{font-size:clamp(20px,3vw,30px);margin-bottom:4px}
+  header p{margin:4px 0 11px;color:var(--dim2)}
+  button,input,select,summary{font-family:inherit}
+  :is(button,input,select,summary,a,[tabindex]):focus-visible{outline:3px solid #fbd477;outline-offset:2px}
+  .badge{white-space:normal}
+  .enbox{max-width:100%;flex-wrap:wrap}
+  main{grid-template-columns:118px minmax(0,1fr) minmax(320px,415px);min-height:550px}
+  .rail{align-items:stretch;overflow:visible;padding:8px}
+  .ritem{width:100%;min-height:44px;align-items:flex-start;text-align:left;padding:7px 24px 7px 8px}
+  #stage{min-height:380px}
+  #hud{min-width:0;max-width:46%;right:8px;padding:7px}
+  #hud .num{font-size:clamp(16px,2.3vw,28px)}
+  #hud .pair{overflow-wrap:anywhere}
+  #hint{bottom:76px;color:#a4b6d5;left:8px}
+  #readout{left:8px;max-width:49%;white-space:pre-wrap;font-size:10.5px}
+  #viewbar{border-radius:12px;max-width:calc(100% - 12px);width:max-content;flex-wrap:wrap;justify-content:center}
+  #viewbar button{min-height:40px;padding:4px 8px}
+  .panel{min-width:0;max-height:640px}
+  .pbody{overflow-wrap:anywhere;min-width:0}
+  .phead{align-items:flex-start;flex-wrap:wrap}
+  .card h2:focus-visible,.wiz .wh:focus-visible{outline-offset:-3px}
+  .primary{background:#214ea0;border-color:#719aff;color:white;min-height:44px}
+  #btnHanziPlan,#btnPadPreview,#btnArmStop{min-height:44px}
+  footer{padding:12px clamp(12px,2vw,24px);grid-template-columns:minmax(150px,.6fr) minmax(185px,.7fr) minmax(310px,1.4fr);gap:8px 16px}
+  .acts .btns,.steps{flex-wrap:wrap;justify-content:flex-start}
+  .target select{max-width:100%;width:100%}
+  .res{text-align:left;overflow-wrap:anywhere}
+  .stop-strip{position:sticky;bottom:0;z-index:4;display:flex;align-items:center;gap:8px 12px;flex-wrap:wrap;
+    padding:6px clamp(12px,2vw,24px);background:#171523;border-top:1px solid #a35563}
+  .stop-strip p{flex:1 1 180px;margin:0;line-height:1.3;font-size:12px;overflow-wrap:anywhere}
+  #tblAll,#tblTrace{table-layout:fixed}
+  #tblAll input,#tblTrace input{min-width:0}
+  #recSteps{overflow:auto}
+  @media(max-width:900px){main{grid-template-columns:minmax(0,1fr) minmax(300px, .9fr);min-height:0}
+    .rail{grid-column:1/-1;flex-direction:row;flex-wrap:wrap;border-bottom:1px solid var(--line)}
+    .ritem{width:auto;min-width:68px}.rail .sep{display:none}}
+  @media(max-width:650px){main{display:block}.panel{max-height:none}.pbody{overflow:visible;padding-inline:9px}
+    #stage{height:clamp(300px,64vw,395px);min-height:0}.rail{gap:4px}.ritem{min-width:0}
+    footer{display:flex;flex-direction:column;align-items:stretch}.acts .btns button{min-width:0}.stop-strip{padding:5px 8px}
+    html{scroll-padding-bottom:120px}}
+  @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 <script type="importmap">
 { "imports": { "three": "/static/three.module.js" } }
@@ -283,6 +333,9 @@ details.adv>summary:hover{color:#fff}
     el.textContent += (el.textContent ? "\n" : "") + msg;
   }
   window.addEventListener("error", function (ev) {
+    // 浏览器把 ResizeObserver 同步回调里发生的尺寸抖动作为良性事件上报，
+    // 不是页面故障；真正的渲染异常由各页面自己的 try/catch 呈现。
+    if (/ResizeObserver loop/.test(ev.message || "")) return;
     show("JS 错误: " + (ev.message || "?") + " @ "
       + (ev.filename || "?").split("/").pop() + ":" + (ev.lineno || "?"));
   });
@@ -292,45 +345,51 @@ details.adv>summary:hover{color:#fff}
   });
 })();
 </script>
+<a class="skip" href="#workArea">跳到当前任务</a>
 <header>
-  <h1>三维机械臂</h1>
-  <span class="badge sim" id="src"><span class="dot" style="color:#7c5cff"></span>虚拟机</span>
+  <nav class="global-nav" aria-label="各工作台">
+    <a href="/sim">开始练习</a><a href="/demo">灵巧手</a><a href="/arm3d" aria-current="page">机械臂</a>
+    <a href="/camera">摄像头</a><a href="/vision">视觉标定</a><a href="/plan">上手指南</a>
+  </nav>
+  <h1 id="workspaceTitle">三维机械臂工作台</h1>
+  <p id="sourceNotice" role="status">正在查询设备来源；此时只能查看模型。</p>
+  <div class="source-row">
+  <button type="button" class="badge warn" id="src" aria-pressed="true">机械臂：正在检查</button>
+  <span class="badge" id="followLabel">画面：本地模型</span>
   <button id="btnReconnect" class="sm" title="重新连接真机（192.168.5.1）">重新连接</button>
   <span class="badge" id="mode">—</span>
   <span class="enbox">
     <span>速度</span>
-    <input id="enSpeed" type="number" min="1" max="100" step="1" value="20">
+    <input id="enSpeed" aria-label="执行速度百分比" type="number" min="1" max="100" step="1" value="20">
     <span>%</span>
-    <button id="btnEnable" class="sm">使能</button>
+    <button id="btnEnable" class="sm" disabled>上使能</button>
     <button id="btnDisable" class="sm danger" disabled>下使能</button>
   </span>
-  <span class="pill"><span class="dot" id="enDot"></span><span id="enText">未使能</span></span>
+  <span class="pill"><span class="dot" id="enDot"></span><span id="enText">使能状态未知</span></span>
   <span class="sp"></span>
-  <span class="badge" id="srcBadge">最小间距 <b id="srcBadgeVal">—</b></span>
+  <span class="badge" id="srcBadge">模型最小间距 <b id="srcBadgeVal">—</b></span>
   <span class="badge">手腕 <b id="twBadge">—</b></span>
   <span class="badge">手 <b id="handBadge">—</b></span>
-  <span class="sp"></span>
-  <a class="badge" href="/demo">灵巧手 →</a>
-  <a class="badge" href="/camera">摄像头 →</a>
+  </div>
 </header>
 
-<main>
-  <nav class="rail" id="rail">
-    <button class="ritem on" data-pg="pg1"><span>轨迹</span><span class="n" id="tagTrace">0</span></button>
-    <button class="ritem" data-pg="pg2"><span>姿态</span></button>
-    <button class="ritem" data-pg="pg3"><span>录制</span><span class="n" id="tagRec">0</span></button>
+<main id="workArea" tabindex="-1">
+  <nav class="rail" id="rail" aria-label="机械臂任务">
+    <button class="ritem on" data-pg="pg1"><span>写字与画线</span><span class="n" id="tagTrace">0</span></button>
+    <button class="ritem" data-pg="pg2"><span>查看姿态</span></button>
+    <button class="ritem" data-pg="pg3"><span>录制动作</span><span class="n" id="tagRec">0</span></button>
     <button class="ritem" data-pg="pg4"><span>动作库</span></button>
     <div class="sep"></div>
-    <button class="ritem" data-pg="pg5"><span>安全</span><span class="n g" id="tagSafe">OK</span></button>
+    <button class="ritem" data-pg="pg5"><span>间距检查</span><span class="n" id="tagSafe">?</span></button>
     <button class="ritem" data-pg="pg6"><span>视觉</span><span class="n w" id="tagVis" style="display:none">!</span></button>
     <div class="sep"></div>
-    <button class="ritem" data-pg="pg7"><span>参数</span></button>
+    <button class="ritem" data-pg="pg7"><span>工程参数</span></button>
   </nav>
 
   <div id="stage">
     <div id="readout"></div>
     <div id="hud">
-      <div class="state" id="hudState">SAFE</div>
+      <div class="state" id="hudState">未计算间距</div>
       <div class="num" id="hudDist">—</div>
       <div class="pair" id="hudPair">—</div>
       <div class="bar"><i id="hudBar"></i></div>
@@ -342,12 +401,14 @@ details.adv>summary:hover{color:#fff}
       <button class="cam" data-cam="front">前视</button>
       <button class="cam" data-cam="side">侧视</button>
       <button class="cam" data-cam="paper">纸面</button>
+      <button id="btnZoomIn" aria-label="放大三维画面">＋</button>
+      <button id="btnZoomOut" aria-label="缩小三维画面">－</button>
     </div>
   </div>
 
   <aside class="panel">
     <div class="phead">
-      <h2 id="ptitle">轨迹</h2>
+      <h2 id="ptitle" tabindex="-1">写字与画线</h2>
       <span class="sp"></span>
       <span class="sub" id="psub"></span>
       <button class="sm ghost" id="btnCollapse" title="收起/展开全部">折叠</button>
@@ -366,6 +427,8 @@ details.adv>summary:hover{color:#fff}
               <div class="wb">
                 <div class="row">
                   <button id="btnTeachDrag">进入拖动</button>
+                  <button id="btnTeachSimTL" hidden disabled>移动到模拟左上角</button>
+                  <button id="btnTeachSimBR" hidden disabled>移动到模拟右下角</button>
                   <button id="btnTeachCorner">记下这个角</button>
                   <button id="btnTeachClear" class="sm">重来</button>
                 </div>
@@ -381,6 +444,15 @@ details.adv>summary:hover{color:#fff}
                 </div>
                 <div id="teachSeq" class="muted" style="font-size:11px">—</div>
                 <div id="teachTilt" class="muted" style="font-size:11px">—</div>
+                <div class="row">
+                  <label for="gripView" class="muted">握笔预览</label>
+                  <select id="gripView" class="txt">
+                    <option value="little">桌面俯写 · 小指侧出锋</option>
+                    <option value="thumb">反向对照 · 拇指侧出锋</option>
+                    <option value="axial">旧模型 · 沿法兰 +Z</option>
+                  </select>
+                </div>
+                <div id="gripViewTilt" class="muted" style="font-size:11px">拳握示意 · 未标定，不参与记角</div>
                 <div id="teachMsg" class="muted" style="font-size:11px;line-height:1.5"></div>
               </div>
             </div>
@@ -404,17 +476,18 @@ details.adv>summary:hover{color:#fff}
               <div class="wh"><span class="n">3</span><span class="t">规划轨迹</span><span class="s" id="w3stat">…</span></div>
               <div class="wb">
                 <div class="row">
-                  <input id="txtHanzi" class="txt" placeholder="输入要写的字，如 永" maxlength="12"
+                  <input id="txtHanzi" aria-label="要书写的汉字" class="txt" placeholder="输入要写的字，如 永" maxlength="12"
                          style="flex:1;min-width:0">
-                  <button id="btnHanziPlan">写字</button>
+                  <button id="btnHanziPlan" class="primary">生成笔顺预览</button>
+                  <button id="btnHanziExample" hidden>填入离线示例「十」</button>
                 </div>
                 <div class="row">
                   <span class="muted">字号</span>
-                  <input id="numEm" type="number" class="pv" value="120" min="30" max="280" step="10"
+                  <input id="numEm" aria-label="字号（毫米）" type="number" class="pv" value="120" min="30" max="280" step="10"
                          style="width:64px">
                   <span class="muted">mm</span>
                   <span class="muted" style="margin-left:6px">间距</span>
-                  <input id="numGap" type="number" class="pv" value="18" min="0" max="80" step="2"
+                  <input id="numGap" aria-label="字间距（毫米）" type="number" class="pv" value="18" min="0" max="80" step="2"
                          style="width:56px">
                   <span class="muted">mm</span>
                 </div>
@@ -424,9 +497,18 @@ details.adv>summary:hover{color:#fff}
                   <button id="btnPadUndo" title="删掉最后一笔">撤销</button>
                   <button id="btnPadClear">清空</button>
                 </div>
-                <canvas id="pad" width="380" height="150" style="margin-top:6px"></canvas>
+                <canvas id="pad" width="380" height="150" style="margin-top:6px" aria-label="手绘画板"></canvas>
+                <details class="adv"><summary>用坐标画线（支持键盘）</summary>
+                  <p class="muted">从画板左上角起算，输入距离左边、上边的百分比。每笔最少两点。</p>
+                  <div class="row">
+                    <label>横向 % <input class="txt" id="padPointX" type="number" min="0" max="100" value="10" style="width:65px"></label>
+                    <label>纵向 % <input class="txt" id="padPointY" type="number" min="0" max="100" value="20" style="width:65px"></label>
+                    <button id="btnPadPoint">加一点</button><button id="btnPadStroke">结束这一笔</button>
+                  </div>
+                  <p class="muted" id="padPointStatus" role="status"></p>
+                </details>
                 <div class="row">
-                  <button id="btnPadPreview">预览</button>
+                  <button id="btnPadPreview">预览画线</button>
                   <button id="btnPadHome">抬升</button>
                   <button id="btnPadReset" title="回基准位姿，并清掉手腕累计扭转">重置</button>
                   <label class="check" style="margin-left:auto"><input type="checkbox" id="cbPadClosed"> 闭合</label>
@@ -435,6 +517,9 @@ details.adv>summary:hover{color:#fff}
                 </div>
                 <details class="adv"><summary>高级：平滑与采样</summary>
                   <table class="pt" id="tblTrace"></table>
+                  <div class="row"><button id="btnTraceParamSave" class="sm" disabled>保存修改</button>
+                    <button id="btnTraceParamReload" class="sm">重读并放弃修改</button>
+                    <span class="muted" id="traceParamStat" role="status"></span></div>
                 </details>
               </div>
             </div>
@@ -444,8 +529,8 @@ details.adv>summary:hover{color:#fff}
               <div class="wh"><span class="n">4</span><span class="t">执行</span><span class="s" id="w4stat">…</span></div>
               <div class="wb">
                 <div class="row">
-                  <button id="btnWizSend" class="danger">开始写</button>
-                  <span class="muted">校验与下发在底部动作台，这里是入口</span>
+                  <button id="btnWizSend">前往执行台</button>
+                  <span class="muted">执行前核对来源、纸面与预览内容。</span>
                 </div>
                 <div class="row">
                   <span class="muted">播放</span>
@@ -457,7 +542,7 @@ details.adv>summary:hover{color:#fff}
                   <b id="padSpeedHint" class="muted" style="margin-left:auto">—</b>
                   <span id="spdStat" style="display:none">4×</span>
                 </div>
-                <div id="padMsg" class="muted" style="font-size:11px;line-height:1.5">—</div>
+                <div id="padMsg" role="status" class="muted" style="font-size:11px;line-height:1.5">—</div>
                 <div id="padPhys" class="muted" style="font-size:11px;line-height:1.5"></div>
               </div>
             </div>
@@ -680,7 +765,8 @@ details.adv>summary:hover{color:#fff}
           <div class="sec">
             <table class="pt" id="tblAll"></table>
             <div class="row" style="margin-top:8px">
-              <button id="btnParamReload" class="sm">重读</button>
+              <button id="btnParamSave" class="sm" disabled>保存修改</button>
+              <button id="btnParamReload" class="sm">重读并放弃修改</button>
               <span class="muted" id="paramPath" style="word-break:break-all;font-size:10.5px"></span>
             </div>
           </div>
@@ -693,9 +779,9 @@ details.adv>summary:hover{color:#fff}
 
 <footer>
   <div class="target">
-    <span class="lab">执行目标</span>
+    <label class="lab" for="selTarget">执行台 · 选定任务</label>
     <select id="selTarget">
-      <option value="trace">二维轨迹</option>
+      <option value="trace">文字或手绘</option>
       <option value="record">录制的组动作</option>
       <option value="action">动作库</option>
       <option value="joints">当前姿态</option>
@@ -713,21 +799,31 @@ details.adv>summary:hover{color:#fff}
   </div>
   <div class="acts">
     <div class="btns">
-      <button id="btnDockCheck" disabled>校验</button>
-      <button id="btnDockPlay">播放</button>
+      <button id="btnDockCheck" disabled>检查计划</button>
+      <button id="btnDockPlay">播放预览</button>
       <button id="btnDockHome">抬升</button>
       <button id="btnDockReset">重置</button>
-      <button id="btnDockSend" class="danger" disabled>下发</button>
-      <button id="btnDockForce" class="danger" disabled title="force=true">强制</button>
+      <button id="btnDockSend" class="primary" disabled>执行</button>
+
     </div>
-    <div class="res" id="dockRes">—</div>
+    <p class="muted" id="dockHint">请先生成预览。</p>
+    <div class="res" id="dockRes" role="status">还没有提交任务</div>
+    <details class="adv"><summary>高级：放宽检查</summary>
+      <p class="muted">强制执行会放宽碰撞间距和视觉时效检查，不是排障捷径。</p>
+      <button id="btnDockForce" class="danger" disabled>强制执行</button>
+    </details>
     <div class="prog"><i id="dockProg"></i></div>
   </div>
 </footer>
+<section class="stop-strip" aria-label="机械臂运动停止">
+  <button id="btnArmStop" class="danger">停止机械臂运动</button>
+  <p id="stopStatus" role="status">只请求停止机械臂，不等于停止灵巧手、下使能或物理急停。</p>
+</section>
 
 <script>
   window.__booted = false;
   window.addEventListener("error", (e) => {
+    if (/ResizeObserver loop/.test(e.message || "")) return;
     const el = document.getElementById("readout");
     if (el) el.textContent = "JS 错误：" + (e.message || e.type) + (e.filename ? "\n" + e.filename : "");
   }, true);
@@ -759,8 +855,106 @@ let TH = { safe_mm: 40, warn_mm: 100 };
 let joints = [0, 0, 0, 0, 0, 0];
 let target = [0, 0, 0, 0, 0, 0];
 let following = true;
-let appArmError = "";     // 服务端连真机时的错误（用于「真机未连接」的说明）
+// 地址只代表本页意图；实际设备以服务端最新 /arm/state 为准。
+const SIM_MODE = /^\/sim\/debug\/?$/.test(location.pathname);
+let appArmError = "";
 let live = false;
+let armSim = null;
+let armState = null;
+let armStatusSeq = 0;
+let armStatusApplied = 0;
+let pollBusy = false;
+let lastConfirmedArmSim = null;
+let stopBusy = false;
+let stopVersion = 0;
+let simTransition = "";
+let simIssue = "";
+let simLoading = false;
+let simSession = null;             // 本页只绑定一次；不会用状态轮询替换 epoch。
+const SIM_EPOCH_HEADER = "X-Handlink-Sim-Epoch";
+const SIM_MANAGEMENT = new Set(["/sim/state", "/sim/enter", "/sim/exit", "/sim/selfcheck"]);
+
+async function apiFetch(path, options) {
+  if (!SIM_MODE || /^\/static\/nova\/[a-zA-Z0-9_-]+\.STL$/.test(path)) return fetch(path, options);
+  const session = simSession;
+  const management = SIM_MANAGEMENT.has(path);
+  if (!management && (!session || (simTransition && !(simLoading && (!options?.method || options.method === "GET"))))) {
+    throw new Error(simTransition || simIssue || "拟真实例尚未就绪");
+  }
+  // 不接受任意 URL、已带前缀的 URL，或在拟真工作台调用真机管理和相机接口。
+  if (!management && (path === "/arm/attach" || !/^\/(?:arm\/[a-z0-9/_-]+|teach\/[a-z0-9/_-]+|pen\/[a-z0-9/_-]+|scene\/state|action)$/.test(path))) {
+    throw new Error("该接口不属于拟真工作台");
+  }
+  const headers = new Headers(options?.headers);
+  if (session && (!management || path === "/sim/exit" || path === "/sim/selfcheck")) {
+    headers.set(SIM_EPOCH_HEADER, session.epoch);
+  }
+  const r = await fetch(management ? path : session.apiBase + path, {
+    ...options, headers, cache: "no-store", redirect: "error",
+  });
+  if (r.status === 409 && session && simSession === session) {
+    const j = await r.clone().json().catch(() => null);
+    if (j?.code === "sim_epoch_mismatch") {
+      invalidateSim("拟真实例已变更。旧操作未重试；请重新打开拟真工作台。");
+    }
+  }
+  if (session && session !== simSession) throw new Error(simIssue);
+  if (session && !management) {
+    const readJson = r.json.bind(r);
+    // 响应头到达后，读取响应体仍可能跨过退出或 epoch 冲突。
+    r.json = async () => {
+      const value = await readJson();
+      if (session !== simSession || (simTransition && !simLoading)) {
+        throw new Error(simIssue || simTransition);
+      }
+      return value;
+    };
+  }
+  return r;
+}
+
+function invalidateSim(reason) {
+  simSession = null; simIssue = reason;
+  armStatusApplied = ++armStatusSeq;
+  armState = null; armSim = null; lastConfirmedArmSim = null;
+  live = false; armEnabled = false; armDragging = false; tcpSpeed = 0;
+  stopVersion++; checkedPath = null; REC.previewed = false; ACT_PREVIEW = false;
+  padDropPlan(); setGhost("faint");
+  renderSource(); updateEnableUI(); syncDock();
+}
+
+async function enterSim() {
+  $("workspaceTitle").textContent = "拟真练习工作台";
+  document.title = "拟真练习工作台 · handlink";
+  $("btnReconnect").textContent = "管理／退出拟真";
+  $("btnReconnect").title = "管理或退出拟真实例";
+  $("btnReconnect").onclick = () => armReconnect();
+  $("cbCam").checked = false;
+  $("cbCam").disabled = true;
+  $("cbCam").parentElement.title = "拟真不使用真实相机画面";
+  $("btnTeachDrag").hidden = true;
+  $("btnTeachSimTL").hidden = $("btnTeachSimBR").hidden = false;
+  document.querySelectorAll('a[href="/camera"], a[href="/vision"], a[href="/demo"]').forEach(a => { a.hidden = true; });
+  simTransition = "正在进入拟真…";
+  renderSource();
+  try {
+    const j = await jpost("/sim/enter", {});
+    if (!j.ok || j.attached !== true || j.api_base !== "/sim/api"
+        || typeof j.epoch !== "string" || !j.epoch.trim()) {
+      throw new Error(j.error || "服务未确认有效的拟真实例");
+    }
+    simSession = Object.freeze({ apiBase: j.api_base, epoch: j.epoch });
+    simLoading = true;
+    simTransition = "正在加载拟真工作台…";
+    renderSource();
+  } catch (e) {
+    simIssue = "进入拟真失败：" + e.message + "。请到「开始练习」检查。";
+    simTransition = "";
+    renderSource();
+    throw e;
+  }
+}
+
 let armEnabled = false;
 let armModeName = "";
 let armSpeedScaling = 0;
@@ -1110,19 +1304,27 @@ function updateSceneUI() {
   $("sObs").textContent = ((CELL && CELL.obstacles) || []).map(o => o.name).join(" · ");
 }
 
+let scenePollBusy = false;
 async function pollScene() {
+  if (scenePollBusy || (SIM_MODE && (!simSession || simTransition))) return;
+  scenePollBusy = true;
+  const session = simSession;
   try {
-    SCENE = await (await fetch("/scene/state")).json();
+    const r = await apiFetch("/scene/state", { signal: AbortSignal.timeout(1500) });
+    if (!r.ok) return;
+    const j = await r.json();
+    if (session !== simSession) return;
+    SCENE = j;
   } catch (e) {
     return;
-  }
+  } finally { scenePollBusy = false; }
   // 本地 HUD 和服务端用同一份障碍物：静态工位 + 相机看到的
   if (BASE_OBS) {
     CELL.obstacles = BASE_OBS.concat(((SCENE && SCENE.objects) || []).map(liveObstacle));
   }
   updateSceneUI();
   buildLive();
-  const vis = !!(SCENE && SCENE.calibrated && camOn
+  const vis = !!(!SIM_MODE && SCENE && SCENE.calibrated && camOn
                  && SCENE.camera && SCENE.camera.running);
   if (camPlane) {
     camPlane.visible = vis;
@@ -1131,7 +1333,7 @@ async function pollScene() {
 }
 
 function pollCamFrame() {
-  if (!camPlane || !camPlane.visible) return;
+  if (SIM_MODE || !camPlane || !camPlane.visible) return;
   camImg.src = "/camera/frame.jpg?t=" + Date.now();
 }
 
@@ -1143,6 +1345,22 @@ const linkMat = new THREE.MeshPhysicalMaterial({
   vertexColors: true, roughness: 0.38, metalness: 0.10,
   clearcoat: 0.4, clearcoatRoughness: 0.45, envMapIntensity: 1.0,
 });
+// 真机页没连上真机时的「幽灵」材质：模型半透明，明确表示这不是真机在动。
+// （拟真模式不幽灵——拟真页里模型就该实实在在画出来。）
+const GHOST_MAT = new THREE.MeshPhysicalMaterial({
+  vertexColors: true, transparent: true, opacity: 0.22, roughness: 0.5, metalness: 0.05,
+});
+let ghosted = false;
+function setGhost(mode) {            // "off" | "faint"(离线) | "dim"(离线播放预览)
+  const on = mode !== "off";
+  if (on) GHOST_MAT.opacity = mode === "dim" ? 0.55 : 0.22;
+  if (ghosted === on) return;
+  ghosted = on;
+  for (const m of linkMeshes) m.material = on ? GHOST_MAT : linkMat;
+}
+
+/** 离线时各处提示文案：拟真模式说「拟真」，真机页说「真机」。 */
+function offlineLabel() { return SIM_MODE ? "拟真未连接" : "真机不在线"; }
 
 function parseSTL(buf) {
   const dv = new DataView(buf);
@@ -1223,7 +1441,7 @@ const FILES = ["base_link", "Link1", "Link2", "Link3", "Link4", "Link5", "Link6"
 
 async function buildRobot() {
   for (let i = 0; i < 7; i++) {
-    const res = await fetch("/static/nova/" + FILES[i] + ".STL");
+    const res = await apiFetch("/static/nova/" + FILES[i] + ".STL");
     if (!res.ok) throw new Error("取不到 " + FILES[i] + ".STL");
     const geo = paintLink(FILES[i], parseSTL(await res.arrayBuffer()));
     const m = new THREE.Mesh(geo, linkMat);
@@ -1309,10 +1527,7 @@ function buildHand() {
 
   hand.userData.back = back;
 
-  // 笔杆：拳握式握笔的那根竖直圆柱（毛笔握姿可视化）。
-  // 笔轴 = 工具 +Z（写字时竖直朝下），笔尖伸出拳头外指向纸面；
-  // 显隐在 updateHand() 里跟四指卷曲度绑定——握拳 = 手里握着笔，张开 = 收起。
-  // 位置只是目测摆进拳心（仿真手没有接触几何，真值要靠 tune_grasp 标定）。
+  // 笔自身 +Z 从尾端指向笔尖。握法只变换这个子模型，不旋转法兰或修改 TCP。
   const pen = new THREE.Group();
   pen.name = "pen";
   const shaft = mesh(new THREE.CylinderGeometry(0.004, 0.004, 0.150, 20), MAT.white);
@@ -1323,29 +1538,58 @@ function buildHand() {
   tip.rotation.x = Math.PI / 2;            // 锥尖朝 +z（指向纸面）
   tip.position.z = 0.164;
   pen.add(tip);
-  pen.position.set(-0.006, 0, 0.075);      // 略偏向拇指侧，像被拇指压在拳心里
+  setGripView(pen, "little");
   pen.visible = false;
   hand.add(pen);
   penHeld = pen;
   return hand;
 }
 
+const gripDirection = new THREE.Vector3();
+function setGripView(pen, mode) {
+  // 四指沿局部 X 排列、向 -Y 卷曲。用拳心作支点，不用历史姿态强制朝下。
+  const sign = mode === "little" ? 1 : -1;
+  if (mode === "axial") pen.position.set(-0.006, 0, 0.075);
+  else pen.position.set(-sign * 0.070, -0.023, 0.102);
+  pen.rotation.y = mode === "axial" ? 0 : sign * Math.PI / 2;
+  pen.userData.gripView = mode;
+}
+
 function updateHand() {
+  const mode = $("gripView")?.value || "little";
+  const curl4 = Math.min(...handCurl.slice(0, 4));
+  // 只在显示层将四指收成包住笔管的弧形；拇指从食指外侧兜向掌心。
+  const wrap = mode === "axial" ? 0 : THREE.MathUtils.smoothstep(curl4, 0.55, 0.95);
   for (const f of fingerChains) {
     const c = handCurl[f.idx] || 0;
-    f.seg1.rotation.x = 0.12 + c * 0.95;
-    f.j2.rotation.x = 0.10 + c * 1.05;
-    if (f.j3) f.j3.rotation.x = 0.08 + c * 0.85;
+    if (f.j3) {
+      f.seg1.rotation.x = 0.12 + c * (0.95 - 0.20 * wrap);
+      f.j2.rotation.x = 0.10 + c * (1.05 + 0.40 * wrap);
+      f.j3.rotation.x = 0.08 + c * (0.85 + 0.38 * wrap);
+    } else {
+      const oppose = wrap * THREE.MathUtils.smoothstep(c, 0, 0.4);
+      f.seg1.parent.rotation.set(0.35, -0.55 + 0.40 * oppose, 0);
+      f.seg1.rotation.x = THREE.MathUtils.lerp(0.12 + c * 0.95, 0.16, oppose);
+      f.j2.rotation.set(THREE.MathUtils.lerp(0.10 + c * 1.05, 0.44, oppose), 0.25 * oppose, 0);
+    }
   }
   // 拳握 = 握笔：四指（idx 0~3）全都卷过半就亮出笔杆，张手就收起。
-  // 笔尖线（法兰→笔尖）同一规则：手没握拳就不画——否则张开的手掌
-  // 悬空吊着一根笔尖线，看上去像笔浮在半空（真机 home 姿态下就是这样）。
+  // 旧粉线是配置偏移而非实测笔杆，仅在旧模型中叠加。
   if (penHeld) {
-    const curl4 = Math.min(handCurl[0] || 0, handCurl[1] || 0,
-                           handCurl[2] || 0, handCurl[3] || 0);
     const held = curl4 > 0.55;
     penHeld.visible = held;
-    if (PAD.penLine) PAD.penLine.visible = held;
+    if (penHeld.userData.gripView !== mode) setGripView(penHeld, mode);
+    if (PAD.penLine) PAD.penLine.visible = held && mode === "axial";
+    const badge = $("gripViewTilt");
+    if (badge) {
+      // linkMeshes[6] 的旋转已在基座系中；不带场景相机和 world 的显示旋转。
+      gripDirection.set(0, 0, 1).applyQuaternion(penHeld.quaternion)
+        .applyQuaternion(linkMeshes[6].quaternion);
+      const tilt = Math.acos(THREE.MathUtils.clamp(-gripDirection.z, -1, 1)) * 180 / Math.PI;
+      const text = (held ? "模型笔尖朝向与向下夹角 " + tilt.toFixed(1) + "°" : "未握拳 · 笔杆隐藏")
+        + " · 仅示意，不参与记角";
+      if (badge.textContent !== text) badge.textContent = text;
+    }
   }
 }
 
@@ -1523,13 +1767,23 @@ function evaluate(q) {
 let last = performance.now(), acc = 0, frames = 0;
 let safety = null, safetyAt = 0;
 
+let resizeQueued = false;
 function resize() {
+  resizeQueued = false;
   const w = stage.clientWidth, h = stage.clientHeight;
+  if (!w || !h) return;
+  const size = renderer.getSize(new THREE.Vector2());
+  if (size.x === w && size.y === h) return;
   renderer.setSize(w, h);
   camera.aspect = w / Math.max(1, h);
   camera.updateProjectionMatrix();
 }
-new ResizeObserver(resize).observe(stage);
+function queueResize() {
+  if (resizeQueued) return;
+  resizeQueued = true;
+  requestAnimationFrame(resize);
+}
+new ResizeObserver(queueResize).observe(stage);
 
 function updateRobot() {
   const F = linkFrames(joints);
@@ -1607,17 +1861,21 @@ function updateHud(ev) {
   if (!ev) return;
   const mm = ev.min * 1000;
   const el = $("hudDist");
-  if (!isFinite(mm)) {
+  if (!Number.isFinite(mm)) {
     el.textContent = "—";
     $("hudState").textContent = "无代理";
-    $("hudPair").textContent = "proxies.json 没加载";
+    $("hudPair").textContent = "缺少用于估算间距的模型";
+    $("tagSafe").textContent = "?";
+    $("tagSafe").style.background = "";
+    $("safeStat").textContent = "未计算";
+    $("hudBar").style.width = "0";
     $("sMin").textContent = "—";
     $("sPair").textContent = "—";
     return;
   }
   el.textContent = fmtMm(ev.min);
   const state = ev.min <= 0 ? ["碰撞", "err"] : (mm < TH.safe_mm ? ["危险", "err"]
-    : (mm < TH.warn_mm ? ["注意", "warn"] : ["安全", "ok"]));
+    : (mm < TH.warn_mm ? ["间距较小", "warn"] : ["模型间距高于阈值", "ok"]));
   $("hudState").textContent = state[0];
   $("hudState").style.color = state[1] === "ok" ? "#4ade80" : (state[1] === "warn" ? "#fbbf24" : "#f87171");
   el.style.color = state[1] === "ok" ? "#4ade80" : (state[1] === "warn" ? "#fbbf24" : "#f87171");
@@ -1639,7 +1897,7 @@ function updateHud(ev) {
   }
   const tag = $("tagSafe");
   if (tag) {
-    tag.textContent = state[1] === "ok" ? "OK" : (state[1] === "warn" ? "!" : "×");
+    tag.textContent = state[1] === "ok" ? "估" : (state[1] === "warn" ? "!" : "×");
     tag.className = "n " + (state[1] === "ok" ? "g" : "");
     tag.style.background = state[1] === "ok" ? "#15803d"
       : (state[1] === "warn" ? "#a16207" : "#b91c1c");
@@ -1750,7 +2008,7 @@ function renderSavedPoses() {
 
 async function loadSavedPoses(announce) {
   try {
-    const j = await (await fetch("/arm/poses")).json();
+    const j = await (await apiFetch("/arm/poses")).json();
     savedPoses = j.poses || [];
     $("posePath").textContent = j.path || "—";
     $("posePath").title = j.path || "";
@@ -1778,7 +2036,7 @@ async function savePose() {
   $("saveMsg").textContent = "保存中…";
   $("saveMsg").style.color = "";
   try {
-    const r = await fetch("/arm/poses", {
+    const r = await apiFetch("/arm/poses", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: name, joints: values,
                              source: fromRobot ? "robot" : "model" }),
@@ -1823,7 +2081,7 @@ function recallPose(p) {
 async function removeSavedPose(name) {
   if (!confirm("删除保存的姿态「" + name + "」？姿态文件里也会删掉。")) return;
   try {
-    const j = await (await fetch("/arm/poses/delete", {
+    const j = await (await apiFetch("/arm/poses/delete", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ name: name }),
     })).json();
@@ -1880,59 +2138,167 @@ function syncSliders() {
   });
 }
 
-// 数据源标识：真机显示真机，虚拟机显示虚拟机，**绝不把仿真标成真机**。
-// 判据只有一个：服务端 /arm/state 的 online 是不是真的连上了 30004。
-// 上一版用「following」（跟随/手动）当判据，结果把仿真显示成了「跟随真机」。
 let ARM_IP = "";
+
+function sayChanged(el, text) {
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
+function handSource(s) {
+  const match = /^总线 \/state（(sim|handsim|can)）$/.exec(s?.hand?.source || "");
+  return match ? (match[1] === "can" ? "real" : "sim") : "unknown";
+}
+
+function targetIssue(s, needsHand = false, needsArm = true) {
+  if (simTransition) return SIM_MODE ? simTransition : "正在切换机械臂来源，请等待新反馈。";
+  if (SIM_MODE && !simSession) return simIssue || "拟真实例尚未就绪。";
+  if (needsArm) {
+    if (!s || typeof s.sim !== "boolean") return "机械臂来源未知，请先确认连接和反馈。";
+    if (s.sim !== SIM_MODE) return SIM_MODE
+      ? "当前机械臂通路不在拟真环境，操作已拒绝。请去「开始练习」确认接入。"
+      : "当前机械臂通路是拟真，操作已拒绝。请去拟真工作台，或明确重连真机。";
+    if (s.online !== true || s.pose_source !== "robot") return "机械臂没有最新反馈，只能预览。";
+  }
+  if (needsHand) {
+    const h = handSource(s);
+    if (h === "unknown") return "灵巧手来源未知，涉及摆手的操作已拒绝。";
+    if (SIM_MODE && h !== "sim") return "灵巧手仍是实体 CAN 手，拟真工作台不会摆动它。";
+  }
+  return "";
+}
+
+function reportTargetIssue(msg, statusId) {
+  setDockRes(msg, "#fca5a5");
+  const el = statusId && $(statusId);
+  if (el) { sayChanged(el, msg); el.style.color = "#fca5a5"; }
+}
+
+async function readArmStatus() {
+  if (SIM_MODE && (!simSession || simTransition)) return null;
+  const session = simSession;
+  const seq = ++armStatusSeq;
+  let s = null;
+  try {
+    const r = await apiFetch("/arm/state", { cache: "no-store", signal: AbortSignal.timeout(1500) });
+    const j = await r.json();
+    if (r.ok && j.ok) s = j;
+  } catch (e) { /* 超时或读失败时，来源和使能都不能沿用旧值。 */ }
+  if (seq < armStatusApplied || session !== simSession || (SIM_MODE && simTransition)) return null;
+  armStatusApplied = seq;
+  const prev = armState;
+  armState = s;
+  armSim = typeof s?.sim === "boolean" ? s.sim : null;
+  if (armSim !== null) lastConfirmedArmSim = armSim;
+  live = s?.online === true && s.pose_source === "robot" && Array.isArray(s.joints);
+  armEnabled = live && s.enabled === true;
+  armModeName = live ? (s.mode_name || "") : "";
+  if (s && !s.sim && s.ip) ARM_IP = s.ip;
+  appArmError = s?.error || "";
+  armSpeedScaling = live ? Number(s.speed_scaling || 0) : 0;
+  armDragging = live && s.mode === 6;
+  tcpSpeed = live ? (s.tcp_speed_m_s || 0) : 0;
+  if (prev && ((prev.online && !live) || prev.sim !== armSim || prev.ip !== s?.ip
+      || handSource(prev) !== handSource(s))) {
+    padDropPlan(); checkedPath = null; REC.previewed = false; ACT_PREVIEW = false;
+    setDockRes("设备状态有变化，请重新预览或检查当前任务。", "#fde68a");
+  }
+  renderSource(); updateEnableUI(); syncDock(); wizRender();
+  return s;
+}
+
+// 普通操作要求本页目标与新反馈吻合。真实设备确认后再读一次，避免使用弹窗前的状态。
+async function askReal(tip, statusId, { hand = false, arm = true, enabled = false, force = false } = {}) {
+  const stoppedAt = stopVersion;
+  let s = await readArmStatus();
+  const issue = () => stopBusy || stoppedAt !== stopVersion ? "已请求停止，请重新检查任务。"
+    : (targetIssue(s, hand, arm) || (enabled && !s?.enabled ? "机械臂未就绪，请先上使能。" : ""));
+  let why = issue();
+  if (why) { reportTargetIssue(why, statusId); return false; }
+  if (force || (tip && ((arm && !SIM_MODE) || (hand && handSource(s) === "real")))) {
+    if (!confirm(tip)) return false;
+    s = await readArmStatus(); why = issue();
+    if (why) { reportTargetIssue(why, statusId); return false; }
+  }
+  return true;
+}
+
 function renderSource() {
   const b = $("src");
-  if (!b) return;
-  if (live) {
-    b.className = "badge live";
-    b.innerHTML = '<span class="dot" style="color:#4ade80"></span>真机'
-      + (ARM_IP ? " " + ARM_IP : "");
-    b.title = "已连接真机（30004 反馈口）。点这里切到/取消跟随";
-  } else {
-    b.className = "badge sim";
-    b.innerHTML = '<span class="dot" style="color:#7c5cff"></span>'
-      + (appArmError ? "真机未连接" : "虚拟机");
-    b.title = appArmError
-      ? ("连不上真机：" + appArmError + "。点这里重试连接")
-      : "没有接真机，模型在仿真里跑。点这里尝试连接真机";
-  }
+  const kind = armSim === true ? "拟真" : (armSim === false ? "真机" : "来源未知");
+  const label = simTransition || (SIM_MODE && !simSession ? "拟真：不可用" : "") || (!armState ? "机械臂：状态未知" : "机械臂：" + kind
+    + (live ? " · 反馈在线" : " · 无新反馈"));
+  b.className = "badge " + (!live ? "warn" : (armSim === true ? "sim" : (armSim === false ? "live" : "warn")));
+  sayChanged(b, label);
+  b.title = appArmError || "点击切换跟随设备反馈和本地摆模型";
+  b.setAttribute("aria-pressed", String(following));
+  sayChanged($("followLabel"), live && following && !PAD.playing ? "画面：跟随反馈" : "画面：本地模型");
+  sayChanged($("mode"), live ? (armModeName || "模式未知") : "等待设备反馈");
+  const kindHand = handSource(armState);
+  const h = armState?.hand;
+  if (Array.isArray(h?.curl) && h.curl.length === 5) handCurl = h.curl;
+  sayChanged($("handBadge"), kindHand === "unknown" ? "来源未知"
+    : ((kindHand === "sim" ? "模拟总线" : "实体 CAN") + " · " + (h.shape || "无读值")));
+  sayChanged($("sourceNotice"), simIssue || targetIssue(armState)
+    || "预览和播放只改变模型。执行前请核对设备与工作区。");
 }
 
 function setFollow(on) {
   following = on;
   renderSource();
-  const b = $("src");
-  b.onclick = () => { setFollow(!on); if (!on) poll(); };
-  if (on && !live) $("mode").textContent = "真机不在线";
 }
 
 function updateEnableUI() {
+  const blocked = !!targetIssue(armState) || stopBusy;
   $("enDot").className = "dot " + (!live ? "" : (armEnabled ? "ok" : "warn"));
-  $("enText").textContent = !live ? "真机不在线" : (armEnabled ? "已使能" : "未使能");
-  $("enMode").textContent = live ? (armModeName || "—") : "仿真";
-  $("enSpeedNow").textContent = live
-    ? (Number(armSpeedScaling).toFixed(0) + " %") : "—";
-  $("btnEnable").disabled = armBusy || !live || armEnabled;
-  $("btnDisable").disabled = armBusy || !live || !armEnabled;
-  $("enSpeed").disabled = armBusy || !live || armEnabled;
-  $("btnDrag").disabled = armBusy || !live || (!armEnabled && !armDragging);
+  sayChanged($("enText"), !live ? "使能状态未知" : (armEnabled ? "已使能" : "未使能"));
+  sayChanged($("enMode"), live ? (armModeName || "—") : "—");
+  $("enSpeedNow").textContent = live ? (Number(armSpeedScaling).toFixed(0) + " %") : "—";
+  $("btnEnable").disabled = armBusy || blocked || armEnabled;
+  $("btnDisable").disabled = armBusy || blocked || !armEnabled;
+  $("enSpeed").disabled = armBusy;
+  $("btnTeachDrag").disabled = $("btnDrag").disabled = armBusy || blocked || (!armEnabled && !armDragging);
   $("btnDrag").textContent = armDragging ? "退出拖动（保持姿态）" : "拖动示教";
-  $("dragDot").className = "dot " + (!live ? "" : (armDragging ? "ok" : ""));
-  $("dragText").textContent = !live ? "真机不在线" : (armDragging ? "拖动中 · 用手掰" : "未进入");
-  $("dragText").style.color = armDragging ? "#86efac" : "";
+  $("dragDot").className = "dot " + (live && armDragging ? "ok" : "");
+  sayChanged($("dragText"), !live ? "状态未知" : (armDragging ? "拖动中" : "未进入拖动"));
+  $("dragText").style.color = live && armDragging ? "#86efac" : "";
+  if (SIM_MODE) teachSimRender();
+}
+
+async function stopArmMotion() {
+  if (stopBusy) return;
+  const el = $("stopStatus");
+  if ((SIM_MODE && !simSession) || simTransition || (lastConfirmedArmSim !== null && lastConfirmedArmSim !== SIM_MODE) || (SIM_MODE && lastConfirmedArmSim !== true)) {
+    sayChanged(el, "未发送停止：本页目标与当前通路未确认一致。请到对应工作台；如有危险请使用物理急停。");
+    return;
+  }
+  stopBusy = true; stopVersion++;
+  $("btnArmStop").disabled = true;
+  padDropPlan(); checkedPath = null; REC.previewed = false; ACT_PREVIEW = false;
+  updateEnableUI(); syncDock();
+  sayChanged(el, "正在请求停止机械臂运动…");
+  try {
+    const r = await apiFetch("/arm/stop", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: "{}", signal: AbortSignal.timeout(12000) });
+    const j = await r.json();
+    if (!r.ok || !j.ok) throw new Error(j.error || j.reason || ("HTTP " + r.status));
+    sayChanged(el, j.stopped_confirmed === true
+      ? "最新设备反馈已确认机械臂空闲。"
+      : "停止请求已返回，实际是否停稳须核对反馈；紧急情况请使用物理急停。");
+  } catch (e) {
+    sayChanged(el, "停止未获确认：" + e.message + "。如有危险请使用物理急停。");
+  } finally {
+    stopBusy = false; $("btnArmStop").disabled = false;
+    updateEnableUI(); syncDock(); poll();
+  }
 }
 
 async function setArmDrag(on) {
-  if (on && !confirm("即将进入拖动示教：电机变柔顺，你就可以用手直接掰臂了。\n确认手边没有夹住的线缆、工作空间里没有别人？")) return;
+  if (!await askReal(on ? "即将进入拖动示教：电机变柔顺。确认周围没人、线缆没有夹住？" : null, "enMsg")) return;
   armBusy = true;
   updateEnableUI();
   $("dragText").textContent = on ? "进入中…" : "退出中…";
   try {
-    const r = await fetch("/arm/drag", {
+    const r = await apiFetch("/arm/drag", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ on: !!on }),
     });
@@ -1940,7 +2306,7 @@ async function setArmDrag(on) {
     if (j.ok) {
       armDragging = !!on;
       $("dragText").textContent = on
-        ? "已进入拖动示教，现在用手掰"
+        ? (SIM_MODE ? "已进入模拟拖动；确定纸角请使用写字流程里的移动按钮" : "已进入拖动示教，现在用手掰")
         : "已退出，姿态保持" + (j.mode_name ? "（" + j.mode_name + "）" : "");
       $("dragText").style.color = "#86efac";
       armModeName = j.mode_name || armModeName;
@@ -1960,13 +2326,13 @@ async function setArmDrag(on) {
 
 async function setArmEnabled(on) {
   const pct = Math.max(1, Math.min(100, Math.round(Number($("enSpeed").value) || 20)));
-  if (on && !confirm("即将上使能：电机通电、抱闸松开，臂保持在当前位置。确认工作空间里没有人、手不在夹具里？")) return;
+  if (!await askReal(on ? "即将上使能：电机通电、抱闸松开。确认工作空间里没有人？" : null, "enMsg")) return;
   armBusy = true;
   updateEnableUI();
   $("enMsg").textContent = on ? "使能中…" : "下使能中…";
   $("enMsg").style.color = "";
   try {
-    const r = await fetch("/arm/enable", {
+    const r = await apiFetch("/arm/enable", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(on ? { on: true, speed: pct } : { on: false }),
     });
@@ -1995,53 +2361,20 @@ async function setArmEnabled(on) {
 }
 
 async function poll() {
+  if (pollBusy) return;
+  pollBusy = true;
   try {
-    const s = await (await fetch("/arm/state")).json();
-    live = !!s.online;
-    armEnabled = !!s.enabled;
-    armModeName = s.mode_name || "";
-    ARM_IP = s.ip || "";
-    appArmError = s.error || "";
-    renderSource();
-    armSpeedScaling = Number(s.speed_scaling || 0);
-    updateEnableUI();
-    const badge = $("src");
-    badge.textContent = live ? "真机在线" : "仿真";
-    badge.className = "badge " + (live ? "live" : "sim");
-    $("mode").textContent = live
-      ? (s.mode_name + (s.enabled ? " · 已使能" : " · 未使能"))
-      : "模型";
-    tcpSpeed = s.tcp_speed_m_s || 0;
-
-    if (following && live) {
-      // 播放 / 预览动画进行中时**不能**用真机实测角覆盖 joints：播放每帧写一个
-      // 插值角，150 ms 一次的 poll 又把它整个拽回真机当前姿态（真机没动，就是
-      // 原地那个角），画面于是在「走到第 N 点」和「起点」之间来回弹——用户看到的
-      // 「播放状态和实际状态重复渲染、来回卡」就是这个。动画期间模型归播放器管。
-      // （正常路径上 playTrace() 已经 setFollow(false)，这只是兜底。）
-      if (!PAD.playing) {
-        joints = s.joints.slice();
-        target = s.joints.slice();
-        syncSliders();
-        updatePoseTable(s.pose, true);
-      }
-    } else {
+    const s = await readArmStatus();
+    setGhost(live && following && !PAD.playing ? "off" : (PAD.playing ? "dim" : "faint"));
+    // 播放期间模型归播放器管，不用设备反馈覆盖动画帧。
+    if (s && following && live && !PAD.playing) {
+      joints = s.joints.slice(); target = s.joints.slice();
+      syncSliders(); updatePoseTable(s.pose, true);
+    } else if (!following || !live) {
       updatePoseTable(poseOf(linkFrames(joints)), false);
     }
-    // 执行按钮的状态**只由 syncDock() 一个人决定**。
-    // 这里以前按 `!following` 把「下发 / 强制」摁死，而 syncDock() 按「已预览」放开，
-    // 两个函数每 150 ms 抢一次——用户看到的就是「按钮灰的、还没法点」。
-    // 轨迹（trace）根本不需要手动滑块，和 following 无关；只有「当前姿态」那个目标需要。
-    syncDock();
-    wizRender();
-
-    if (s.hand) {
-      handCurl = s.hand.curl;
-      $("handBadge").textContent = s.hand.shape || s.hand.source || "—";
-    }
-    if (s.cable) updateCable(s.cable);
-    if (dockTarget === "joints") syncDock();
-  } catch (e) { /* 服务没起来也不白屏 */ }
+    if (s?.cable) updateCable(s.cable);
+  } finally { pollBusy = false; }
 }
 
 function drawTrail(q0, q1) {
@@ -2066,7 +2399,7 @@ async function checkPath() {
   const btn = $("btnDockCheck");
   btn.disabled = true; btn.textContent = "校验中…";
   try {
-    const r = await fetch("/arm/check", {
+    const r = await apiFetch("/arm/check", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         joints: target.map(v => +v.toFixed(2)),
@@ -2079,7 +2412,7 @@ async function checkPath() {
       setDockResTarget().style.color = "#fca5a5";
       return;
     }
-    checkedPath = target.slice();
+    checkedPath = j.safe ? target.slice() : null;
     const mm = (j.min_m * 1000).toFixed(0);
     const cableNote = (j.cable && j.cable.notes && j.cable.notes.length)
       ? "；" + j.cable.notes.join("；") : "";
@@ -2102,11 +2435,11 @@ async function sendToRobot(force) {
     ? "⚠ 强制下发（force=true）：会跳过碰撞红线和视觉时效检查，服务端仍会拦手腕超缠、"
       + "未使能、报警、运动中。\n\n确认工作空间里没有人，而且你清楚这条路径的间距？"
     : "真机会按 MovJ 走到这个姿态，确认工作空间里没有人？";
-  if (!confirm(warn)) return;
+  if (!await askReal(warn, null, { enabled: true, force })) return;
   setDockResTarget().textContent = force ? "强制下发中…" : "下发中…";
   setDockResTarget().style.color = "";
   try {
-    const r = await fetch("/arm/joints", {
+    const r = await apiFetch("/arm/joints", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ joints: target.map(v => +v.toFixed(2)), apply: true,
                              force: !!force }),
@@ -2129,7 +2462,7 @@ async function sendToRobot(force) {
 // 「竖抬 → 空中横移 → 竖落」补出来，那是另一个高度上的事。
 const PAD = { canvas: null, ctx: null, strokes: [], pts: [], drawing: false, busy: false,
               speed: 4, steps: null, durationMs: 0, previewed: false,
-              kinds: [], tipCount: 0, airLine: null,
+              kinds: [], tipCount: 0, airLine: null, plan: null, revision: 0, running: false,
               playing: false, progress: 0 };
 let padTipLine = null;
 
@@ -2147,12 +2480,19 @@ function padAllStrokes() {
 
 /** 清掉「已经画出来的计划」：三维里的线、动画状态、下发按钮的门槛。 */
 function padDropPlan() {
+  const hadPlan = !!PAD.plan;
+  PAD.revision++; PAD.plan = null; WIZ.note3 = null;
+  if (hadPlan) {
+    $("padStat").textContent = "请重新预览";
+    setDockRes("旧预览已作废，请重新预览当前输入。");
+    setStep(1); setDockProg(0);
+  }
   padClearTip();
   stopTrace();
   PAD.steps = null; PAD.durationMs = 0; PAD.previewed = false;
   PAD.kinds = []; PAD.airLine = null;
   padShowPhysics(null);
-  updatePadSendState(); syncDock();
+  syncDock();
 }
 
 /** 物理仿真结果：三个数比一句「成功」有用——峰值接触力 / 稳态拖笔力 / 滑移。 */
@@ -2184,6 +2524,7 @@ function padInit() {
   c.addEventListener("pointerdown", (e) => {
     e.preventDefault();
     c.setPointerCapture(e.pointerId);
+    padDropPlan();
     PAD.drawing = true;
     PAD.pts = [pos(e)];          // 新的一笔；已提交的笔画留在 PAD.strokes 里
     padRedraw();
@@ -2208,6 +2549,25 @@ function padInit() {
     }
     padRedraw();
   };
+  $("btnPadPoint").onclick = () => {
+    if (PAD.drawing) return;
+    const fields = [$("padPointX"), $("padPointY")];
+    if (fields.some(el => !el.value || !el.checkValidity())) {
+      $("padPointStatus").textContent = "请输入 0 到 100 之间的整数。";
+      return;
+    }
+    padDropPlan();
+    PAD.pts.push(fields.map(el => Number(el.value) / 100));
+    $("padPointStatus").textContent = "这一笔已有 " + PAD.pts.length + " 点。";
+    padRedraw();
+  };
+  $("btnPadStroke").onclick = () => {
+    if (PAD.drawing) return;
+    if (PAD.pts.length < 2) { $("padPointStatus").textContent = "这一笔至少要有两点。"; return; }
+    PAD.strokes.push(PAD.pts); PAD.pts = [];
+    $("padPointStatus").textContent = "已记下第 " + PAD.strokes.length + " 笔。";
+    padRedraw(); padPlan("preview");
+  };
   c.addEventListener("pointerup", end);
   c.addEventListener("pointercancel", end);
   c.addEventListener("pointerleave", end);
@@ -2227,14 +2587,29 @@ function padInit() {
   $("btnPadPreview").onclick = () => padPlan("preview");
   $("btnHanziPlan").onclick = () => hanziPlan();
   if ($("btnTeachDrag")) $("btnTeachDrag").onclick = () => teachToggleDrag();
+  if (SIM_MODE) {
+    $("btnTeachSimTL").onclick = () => teachSimCorner("tl");
+    $("btnTeachSimBR").onclick = () => teachSimCorner("br");
+  }
   if ($("btnTeachHeight")) $("btnTeachHeight").onclick = () => teachHeight();
   if ($("btnWizSend")) $("btnWizSend").onclick = () => wizSend();
   document.querySelectorAll(".wiz > .wh").forEach((w) => {
-    w.onclick = () => w.parentElement.classList.toggle("open");
+    bindDisclosure(w);
   });
   // ?auto=永 —— 载入后自动按这个字走一遍规划，用来远程自检整条链路。
+  if (SIM_MODE && $("txtHanzi")) {
+    $("txtHanzi").placeholder = "离线示例：十";
+    const example = $("btnHanziExample");
+    example.hidden = false;
+    example.onclick = () => {
+      $("txtHanzi").value = "十";
+      $("numEm").value = "30";
+      padDropPlan();
+      $("txtHanzi").focus();
+    };
+  }
   const autoText = new URLSearchParams(location.search).get("auto");
-  if (autoText && $("txtHanzi")) {
+  if (!SIM_MODE && autoText && $("txtHanzi")) {
     $("txtHanzi").value = autoText;
     setTimeout(() => hanziPlan(), 600);
   }
@@ -2243,6 +2618,14 @@ function padInit() {
   if ($("btnTeachClear")) $("btnTeachClear").onclick = () => teachClear();
   if ($("btnTeachApply")) $("btnTeachApply").onclick = () => teachApply();
   if ($("btnTeachForget")) $("btnTeachForget").onclick = () => teachForget();
+  if (SIM_MODE) {
+    // 对照握姿只留在独立预览；在线拟真用与记角完全相同的小指侧模型。
+    for (const id of ["gripView", "btnPenUpright", "btnPenSave", "btnPenSolve", "btnPenTouch",
+                      "numTipX", "numTipY", "numTipZ"]) {
+      if ($(id)) { $(id).disabled = true; $(id).title = "拟真固定使用小指侧拳握模型，不读取旧轴向标定"; }
+    }
+    if ($("gripView")) $("gripView").value = "little";
+  }
   if ($("btnPenState")) $("btnPenState").onclick = () => penRefresh(true);
   if ($("btnPenGrasp")) $("btnPenGrasp").onclick = () => penGrasp();
   if ($("btnPenUpright")) $("btnPenUpright").onclick = () => penUpright();
@@ -2256,8 +2639,11 @@ function padInit() {
   penRefresh(false);
   if ($("txtHanzi")) {
     $("txtHanzi").addEventListener("keydown", (e) => {
-      if (e.key === "Enter") { e.preventDefault(); hanziPlan(); }
+      if (e.key === "Enter" && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); hanziPlan(); }
     });
+  }
+  for (const id of ["txtHanzi", "numEm", "numGap", "cbPadClosed", "cbPadPhysics", "cbHome", "selHandPose", "enSpeed"]) {
+    $(id).addEventListener("input", () => padDropPlan());
   }
   document.querySelectorAll("button.cam").forEach((b) => {
     b.onclick = () => setCamPreset(b.dataset.cam);
@@ -2267,6 +2653,7 @@ function padInit() {
   };
   // 「方向」四选一：替代原来的两个镜像复选框 + 对调按钮
   const replan = () => {
+    padDropPlan();
     if (PAD.cfg) { PAD.cfg.mirror = { x: $("cbMirrorX").checked, y: $("cbMirrorY").checked }; }
     buildPaperRegion();
     if (padAllStrokes().length) padPlan("preview");
@@ -2340,13 +2727,14 @@ function buildPaperRegion() {
     PAD.paperLine = null; }
   const useQuad = !!(PAD.area && PAD.area.ready && PAD.area.corners
                      && PAD.area.corners.length === 4);
-  const z = (useQuad ? PAD.area.flange_z : (cfg.paper_z || 250)) / 1000;
+  const [dx, dy, dz] = (useQuad && PAD.area.tip_delta_mm) || [0, 0, 0];
+  const z = (useQuad ? PAD.area.flange_z + dz : (cfg.paper_z ?? 250)) / 1000;
   let pts, x0, x1, y0, y1;
   if (useQuad) {
     // 教过的纸是真四边形：可能斜着摆、也可能不在旧矩形的范围里。
     // 还按轴对齐矩形画，框和实际的纸对不上——人对着一块空桌面写字。
     const ring = PAD.area.corners.map((c) =>
-      new THREE.Vector3(c[0] / 1000, c[1] / 1000, z));
+      new THREE.Vector3((c[0] + dx) / 1000, (c[1] + dy) / 1000, z));
     pts = ring.concat([ring[0]]);
     x0 = Math.min(...PAD.area.corners.map((c) => c[0]));
     x1 = Math.max(...PAD.area.corners.map((c) => c[0]));
@@ -2372,8 +2760,8 @@ function buildPaperRegion() {
   // 教过工作区时直接用教的那个左上角——这才是画布的 (0,0)。
   let cx, cy;
   if (useQuad) {
-    cx = PAD.area.corners[0][0] / 1000;
-    cy = PAD.area.corners[0][1] / 1000;
+    cx = pts[0].x;
+    cy = pts[0].y;
   } else {
     const mirrorX = $("cbMirrorX") && $("cbMirrorX").checked;
     const mirrorY = $("cbMirrorY") && $("cbMirrorY").checked;
@@ -2396,7 +2784,7 @@ function buildPaperRegion() {
     $("padRegion").textContent = (a.tilted ? "纸面（斜 " + a.skew_deg.toFixed(0) + "°）  "
                                             : "纸面  ")
       + a.width_mm.toFixed(0) + "×" + a.height_mm.toFixed(0) + " mm"
-      + "  z=" + a.flange_z.toFixed(1);
+      + "  z=" + (z * 1000).toFixed(1);
   } else {
     $("padRegion").textContent = "x " + x0 + ".." + x1 + "  y " + y0 + ".." + y1
       + "  z=" + (cfg.paper_z || 250);
@@ -2451,77 +2839,79 @@ function padRedraw() {
 }
 
 async function padPlan(mode) {
+  if (PAD.drawing) return;
   const strokes = padAllStrokes();
-  if (PAD.busy || !strokes.length) return;
-  const play = mode === "play";
-  const physics = $("cbPadPhysics").checked;
-  PAD.busy = true;
-  $("padMsg").textContent = physics ? "物理仿真规划中…" : "规划中…";
-  $("padMsg").style.color = "";
-  try {
-    const r = await fetch("/arm/trace", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ strokes: strokes, apply: false,
-                             closed: $("cbPadClosed").checked,
-                             home: $("cbHome").checked,
-                             hand_pose: $("selHandPose").value,
-                             sim: physics ? "physics" : "",
-                             config: { mirror_x: $("cbMirrorX").checked,
-                                       mirror_y: $("cbMirrorY").checked } }),
-    });
-    const j = await r.json();
-    if (!j.ok) {
-      $("padMsg").textContent = "规划失败：" + (j.error || j.reason || "未知");
-      $("padMsg").style.color = "#fca5a5";
-      padShowPhysics(null);
-      return;
-    }
-    const rep = j.report;
-    $("padMsg").textContent = (rep.n_strokes || 1) + " 笔 / " + rep.n_joints + " 点 / "
-      + rep.length_mm + " mm 书写 + " + (rep.travel_mm || 0) + " mm 空中 / "
-      + rep.duration_s + " s（失败 " + rep.failed + "）";
-    if (j.physics) $("padMsg").textContent += "  · " + (j.reason || "物理仿真（未下发真机）");
-    $("padMsg").style.color = (rep.failed || (j.warnings || []).length) ? "#fbbf24" : "#86efac";
-    padShowPhysics(j.physics);
-    $("padStat").textContent = (rep.n_strokes || 1) + " 笔 · " + rep.n_joints + " 点";
-    if (j.config) {
-      const e = trace2dRegionText(j.config);
-      if (e) $("padRegion").textContent = e;
-    }
-    PAD.kinds = j.kinds || [];
-    padShowTip(j.tip_path || [], j.z_write, j.z_travel);
-    PAD.steps = j.steps || [];
-    // 把这支笔画出来：法兰 → 笔尖。方向对不对肉眼就能判，不用拿臂去试。
-    // 步骤里只有关节角，法兰位姿要在前端用同一套正解算出来。
-    if (PAD.steps.length && PAD.steps[0].joints) {
-      const pose = poseOf(linkFrames(PAD.steps[0].joints));
-      padShowPen({ pos: pose.slice(0, 3), rpy: pose.slice(3) },
-                 PAD.cfg && PAD.cfg.tip_effective);
-    }
-    PAD.durationMs = Math.max(800, (j.report && j.report.duration_s || 8) * 1000);
-    PAD.previewed = true;
-    setStep(2);
-    // 预览 = 只把路径和起点摆出来，不动；播放 = 按倍速走一遍
-    if (play) {
-      $("padMsg").textContent += "  · 播放中";
-      startPadPlayback();
-    } else {
-      // 预览 = 只把整条轨迹画在三维工作区里，机械臂**原地不动**。
-      stopTrace();
-      padTraceTo(PAD.steps.length - 1);
-      $("padMsg").textContent += "  · 轨迹已画出，臂未动";
-    }
-    setDockRes("已规划 " + rep.n_joints + " 点 · " + rep.length_mm + " mm"
-      + (rep.failed ? " · 失败 " + rep.failed : " · 失败 0"), rep.failed ? "#fbbf24" : "#86efac");
-    setDockProg(1);
-    updatePadSendState();
-    syncDock();
-  } catch (e) {
-    $("padMsg").textContent = "请求失败：" + ((e && e.message) || e);
-    $("padMsg").style.color = "#fca5a5";
-  } finally {
-    PAD.busy = false;
+
+  if (!strokes.length) { setDockRes("请先在画板里画线。", "#fde68a"); return; }
+  await previewWriting("trace", strokes, mode);
+}
+
+// 只送可写入的场景参数，不能把 config 响应（嵌套、舍入的显示值）回灌。
+// seed 保持未指定：两条路线均由服务端优先使用已教纸面的种子，而不是模型滑块。
+function writingInput(kind, strokes) {
+  const config = { mirror_x: $("cbMirrorX").checked, mirror_y: $("cbMirrorY").checked };
+  const home = $("cbHome").checked;
+  const hand = $("selHandPose").value;
+  const speed = Math.max(1, Math.min(100, Number($("enSpeed").value) || 20));
+  if (kind === "text") {
+    return { text: $("txtHanzi").value.trim(), em_mm: Number($("numEm").value) || 120,
+      gap_mm: $("numGap").value === "" ? 18 : Number($("numGap").value), speed,
+      config: { ...config, home_enabled: home, hand_home_pose: hand } };
   }
+  return { strokes, closed: $("cbPadClosed").checked, home, hand_pose: hand, speed,
+    sim: $("cbPadPhysics").checked ? "physics" : "", config };
+}
+
+async function previewWriting(kind, strokes, mode) {
+  if (PAD.busy) return;
+  selectTarget("trace");
+  padDropPlan();
+  const revision = PAD.revision;
+  const body = writingInput(kind, strokes);
+  const endpoint = kind === "text" ? "/arm/text" : "/arm/trace";
+  PAD.busy = true;
+  WIZ.note3 = "正在生成预览…";
+  $("padMsg").textContent = WIZ.note3;
+  setDockRes(WIZ.note3);
+  syncDock(); wizRender();
+  try {
+    const j = await jpost(endpoint, { ...body, apply: false });
+    if (revision !== PAD.revision) return;
+    if (!j.ok || !j.steps?.length) throw new Error(j.reason || j.error || "没有可预览的轨迹");
+    const rep = j.report;
+    PAD.plan = { kind, endpoint, body, token: j.preview_token, nStrokes: rep.n_strokes || j.n_strokes || 1,
+      // 物理按钮不支持文字接口，不能把一次物理操作悄悄转为文字下发。
+      hand: j.config?.hand?.enabled !== false, failed: Number(rep.failed || 0) };
+    PAD.steps = j.steps;
+    PAD.durationMs = Math.max(800, (rep.duration_s || 8) * 1000);
+    PAD.previewed = true;
+    WIZ.note3 = null;
+    PAD.kinds = j.kinds || [];
+    if (j.config?.region) $("padRegion").textContent = trace2dRegionText(j.config);
+    padShowTip(j.tip_path || [], j.z_write, j.z_travel);
+    if (kind === "trace" && PAD.steps[0].joints) {
+      const pose = poseOf(linkFrames(PAD.steps[0].joints));
+      padShowPen({ pos: pose.slice(0, 3), rpy: pose.slice(3) }, PAD.cfg && PAD.cfg.tip_effective);
+    }
+    padShowPhysics(j.physics);
+    const label = (kind === "text" ? "文字「" + body.text + "」" : "手绘 · ") + PAD.plan.nStrokes + " 笔";
+    $("padStat").textContent = label;
+    const note = label + " · " + rep.n_joints + " 点 · " + rep.length_mm + " mm 书写 + "
+      + (rep.travel_mm || 0) + " mm 空中 · " + rep.duration_s + " s"
+      + (rep.failed ? " · 未解点 " + rep.failed + "，不能执行" : "")
+      + (j.warnings?.length ? " · " + j.warnings.join("；") : "");
+    $("padMsg").textContent = note;
+    $("padMsg").style.color = (rep.failed || j.warnings?.length) ? "#fde68a" : "#86efac";
+    setStep(2);
+    if (mode === "play") startPadPlayback();
+    else { stopTrace(); padTraceTo(PAD.steps.length - 1); }
+    setDockRes((j.physics ? "物理模型回放 · " : "只预览，设备未动 · ") + note, $("padMsg").style.color);
+    setDockProg(1);
+  } catch (e) {
+    if (revision !== PAD.revision) return;
+    WIZ.note3 = "预览失败";
+    reportTargetIssue("预览失败：" + e.message, "padMsg");
+  } finally { PAD.busy = false; syncDock(); wizRender(); }
 }
 
 // 把反解回来的指尖轨迹画进三维视图（米制，和世界坐标一致）。
@@ -2597,22 +2987,71 @@ function padTraceTo(k) {
 // 就不成立，笔尖高度会随姿态漂。所以每次只掰位置、不翻手腕。
 // 两个薄封装：只在这里判 HTTP 状态，别处的错误信息才统一。
 async function jget(url) {
-  const r = await fetch(url);
+  const r = await apiFetch(url);
   const j = await r.json();
-  if (!r.ok && j && j.error) throw new Error(j.error);
+  if (!r.ok) throw Object.assign(new Error(j?.error || j?.reason || ("HTTP " + r.status)), { code: j?.code });
   return j;
 }
 async function jpost(url, body) {
-  const r = await fetch(url, {
+  const r = await apiFetch(url, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body || {}),
   });
   const j = await r.json();
-  if (!r.ok && j && j.error) throw new Error(j.error);
+  if (!r.ok) throw Object.assign(new Error(j?.error || j?.reason || ("HTTP " + r.status)),
+    { code: j?.code, stage: j?.stage });
   return j;
 }
 const TEACH = { poses: 0, next: "tl", dragging: false, live: false, area: null };
 const TEACH_LABEL = { tl: "左上", tr: "右上", br: "右下", bl: "左下" };
+let teachSimBusy = false;
+let teachSimReady = null;
+
+function teachSimCanRecord() {
+  return !!teachSimReady && teachSimReady.corner === TEACH.next
+    && teachSimReady.session === simSession && teachSimReady.stopVersion === stopVersion;
+}
+
+function teachSimRender() {
+  const blocked = teachSimBusy || stopBusy || !!targetIssue(armState);
+  $("btnTeachSimTL").disabled = blocked || TEACH.next !== "tl";
+  $("btnTeachSimBR").disabled = blocked || TEACH.next !== "br";
+  $("btnTeachCorner").disabled = blocked || TEACH.poses >= 2 || !teachSimCanRecord();
+  $("btnTeachClear").disabled = teachSimBusy;
+}
+
+function teachSimHint(corner) {
+  return "先点「移动到模拟" + TEACH_LABEL[corner] + "角」，确认到位后再记角。";
+}
+
+async function teachSimCorner(corner) {
+  if (!SIM_MODE || teachSimBusy || TEACH.poses >= 2 || corner !== TEACH.next
+      || (corner !== "tl" && corner !== "br")) return;
+  teachSimBusy = true;
+  teachSimReady = null;
+  teachSimRender();
+  const session = simSession;
+  const stoppedAt = stopVersion;
+  const label = TEACH_LABEL[corner];
+  try {
+    if (!await askReal(null, "teachMsg")) return;
+    teachSay("正在移动到模拟" + label + "角…");
+    const j = await jpost("/teach/sim-corner", { corner });
+    if (j?.ok !== true || j.moved === false || j.arrived === false) {
+      throw new Error(j?.error || j?.reason || "未确认到位");
+    }
+    if (session !== simSession || stoppedAt !== stopVersion || corner !== TEACH.next) {
+      throw new Error("状态已变化，请重新移动");
+    }
+    teachSimReady = { corner, session, stopVersion: stoppedAt };
+    teachSay("已到模拟" + label + "角。请点「记下" + label + "角」读取反馈并记角。", "#86efac");
+  } catch (e) {
+    teachSay("移动到模拟" + label + "角失败：" + e.message + "；未记角。", "#fca5a5");
+  } finally {
+    teachSimBusy = false;
+    teachSimRender();
+  }
+}
 
 function teachSay(msg, color) {
   const el = $("teachMsg");
@@ -2644,19 +3083,7 @@ function teachRender(j) {
   if ($("teachSeq")) $("teachSeq").textContent = seq.join("   ");
   // 实时「笔杆正不正」标记：绿了才能记角（服务端闸门在 /teach/corner 执行）。
   // 拳握的手要正、笔杆竖直朝下——歪的超容差服务端会直接拒，不用等报错才纠正。
-  const tiltEl = $("teachTilt");
-  if (tiltEl) {
-    if (typeof j.tilt_now_deg === "number") {
-      const tol = (typeof j.tilt_tol_deg === "number") ? j.tilt_tol_deg : 5;
-      const ok = j.tilt_now_deg <= tol;
-      tiltEl.textContent = "笔杆竖直偏差 " + j.tilt_now_deg.toFixed(1) + "°（容差 "
-        + tol + "°）" + (ok ? " · 正，可以记角" : " · 歪了，掰正再记角");
-      tiltEl.style.color = ok ? "#86efac" : "#fca5a5";
-    } else {
-      tiltEl.textContent = "—";
-      tiltEl.style.color = "";
-    }
-  }
+  teachTiltBadge(j);
   if ($("btnTeachDrag")) {
     $("btnTeachDrag").textContent = TEACH.dragging ? "退出拖动（保持姿态）" : "进入拖动";
     $("btnTeachDrag").style.color = TEACH.dragging ? "#86efac" : "";
@@ -2667,14 +3094,59 @@ function teachRender(j) {
     $("btnTeachCorner").textContent = TEACH.poses >= 2 ? "两角已记" : "记下" + nx + "角";
   }
   if ($("btnTeachSolve")) $("btnTeachSolve").disabled = TEACH.poses < 2;
-  if (!TEACH.live && $("teachMsg") && !$("teachMsg").textContent) {
+  if (SIM_MODE) teachSimRender();
+  else if (!TEACH.live && $("teachMsg") && !$("teachMsg").textContent) {
     teachSay("演示模式：跳过 1、2 步，直接从「规划轨迹」开始；真机接入后再标定。", "#fbbf24");
   }
 }
 
+// 「笔杆正不正」徽标：teachRender（事件全量刷新）和 teachLive（300ms 轻量轮询）共用。
+function teachTiltBadge(j) {
+  const tiltEl = $("teachTilt");
+  if (!tiltEl) return;
+  if (typeof j.tilt_now_deg === "number") {
+    const tol = (typeof j.tilt_tol_deg === "number") ? j.tilt_tol_deg : 5;
+    const ok = j.tilt_now_deg <= tol;
+    const axis = j.tilt_axis === "+X" ? "拟真拳握 +X" : "法兰 +Z";
+    tiltEl.textContent = "记角检查 · " + axis + " 向下偏差 " + j.tilt_now_deg.toFixed(1) + "°（容差 "
+      + tol + "°）" + (ok ? " · 角度合格" : " · 超过容差") + "，非实测笔杆";
+    tiltEl.style.color = ok ? "#86efac" : "#fca5a5";
+  } else {
+    tiltEl.textContent = "—";
+    tiltEl.style.color = "";
+  }
+}
+
+// 拖动过程中的轻量轮询：只拉 /teach/state 更新偏差徽标和拖动按钮，
+// 不走 teachRefresh——那边每次都会把 teachSay 的提示文本整个重写，
+// 放进轮询会把刚弹出的报错盖掉。拖动时人在掰机械臂，
+// 徽标必须跟着手走，不能等点按钮才动。
+let teachPollBusy = false;
+async function teachLive() {
+  if (teachPollBusy || (SIM_MODE && (!simSession || simTransition))) return;
+  teachPollBusy = true;
+  const session = simSession;
+  try {
+    const r = await apiFetch("/teach/state", { signal: AbortSignal.timeout(1500) });
+    if (!r.ok) return;
+    const j = await r.json();
+    if (session !== simSession) return;
+    teachTiltBadge(j);
+    if (typeof j.dragging === "boolean" && j.dragging !== TEACH.dragging) {
+      TEACH.dragging = j.dragging;
+      armDragging = j.dragging;
+      if ($("btnTeachDrag")) {
+        $("btnTeachDrag").textContent = TEACH.dragging ? "退出拖动（保持姿态）" : "进入拖动";
+        $("btnTeachDrag").style.color = TEACH.dragging ? "#86efac" : "";
+      }
+    }
+  } catch (e) { /* 服务还没起来 */ }
+  finally { teachPollBusy = false; }
+}
+
 async function teachRefresh() {
   try {
-    const j = await (await fetch("/teach/state")).json();
+    const j = await (await apiFetch("/teach/state")).json();
     teachRender(j);
     const a = j.area || {};
     if ($("btnTeachApply")) $("btnTeachApply").disabled = !a.ready;
@@ -2691,14 +3163,17 @@ async function teachRefresh() {
     } else {
       if ($("btnTeachApply")) $("btnTeachApply").disabled = true;
       if ($("btnTeachForget")) $("btnTeachForget").disabled = true;
-      teachSay("还没标定过工作区", "#fbbf24");
+      teachSay(SIM_MODE && TEACH_LABEL[TEACH.next] && !teachSimCanRecord()
+        ? teachSimHint(TEACH.next) : "还没标定过工作区", "#fbbf24");
     }
   } catch (e) { /* 服务还没起来 */ }
 }
 
 async function teachToggleDrag() {
+  if (SIM_MODE) return;
+  if (!await askReal(TEACH.dragging ? null : "进入拖动示教，确认周围无人或障碍？", "teachMsg")) return;
   try {
-    const r = await fetch("/arm/drag", {
+    const r = await apiFetch("/arm/drag", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ on: !TEACH.dragging })
     });
@@ -2716,44 +3191,71 @@ async function teachToggleDrag() {
 }
 
 async function teachCorner() {
+  if (!SIM_MODE && !await askReal(null, "teachMsg")) return;
+  if (SIM_MODE) {
+    if (teachSimBusy || !teachSimCanRecord()) return;
+    teachSimBusy = true;
+    teachSimRender();
+  }
   try {
-    const j = await (await fetch("/teach/corner", {
+    if (SIM_MODE) {
+      if (!await askReal(null, "teachMsg") || !teachSimCanRecord()) {
+        teachSimReady = null;
+        return;
+      }
+      teachSimReady = null;
+    }
+    const j = await (await apiFetch("/teach/corner", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({})
     })).json();
-    if (!j.ok) { teachSay(j.error || "记不了", "#fca5a5"); teachRender(j); return; }
+    if (!j.ok) {
+      if (SIM_MODE) {
+        const error = j.stage === "upright" ? "模拟笔杆偏差超过容差，未记录纸角。" : (j.error || "未记录纸角。");
+        teachSay(error + " " + teachSimHint(TEACH.next), "#fca5a5");
+      } else { teachSay(j.error || "记不了", "#fca5a5"); teachRender(j); }
+      return;
+    }
     teachRender(j);
     const done = j.done || 0;
     if (done >= 2) {
       // 两个对角点齐了：直接求解并落盘，不用再点一次按钮。
       teachSay("两个对角点齐了，正在求解工作区…", "#86efac");
-      teachSolve();
+      if (SIM_MODE) await teachSolve(); else teachSolve();
       return;
     }
-    teachSay("记下第 " + done + " 个角。下一个：" + (TEACH_LABEL[j.next] || "—")
-      + "（掰过去，笔尖刚好碰到纸面、笔杆保持竖直，再点「记下"
-      + (TEACH_LABEL[j.next] || "") + "角」）");
+    teachSay(SIM_MODE ? "已记下左上角。" + teachSimHint(j.next)
+      : "记下第 " + done + " 个角。下一个：" + (TEACH_LABEL[j.next] || "—")
+        + "（掰过去，笔尖刚好碰到纸面、笔杆保持竖直，再点「记下"
+        + (TEACH_LABEL[j.next] || "") + "角」）");
   } catch (e) {
     teachSay("记角失败：" + ((e && e.message) || e), "#fca5a5");
+  } finally {
+    if (SIM_MODE) {
+      teachSimBusy = false;
+      teachSimRender();
+    }
   }
 }
 
 async function teachSolve() {
+  padDropPlan();
   try {
     const w = Number(($("numAspectW") || {}).value) || 297;
     const h = Number(($("numAspectH") || {}).value) || 210;
-    const j = await (await fetch("/teach/solve", {
+    const j = await (await apiFetch("/teach/solve", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ save: true, aspect: w / h })
     })).json();
     if (!j.ok) { teachSay(j.error || "标定失败", "#fca5a5"); return; }
-    const warn = (j.warnings || []);
+    const warn = [...(j.warnings || []), ...(j.problems || [])];
+    if (j.applied !== true) warn.push("尚未应用，纸角已保留，可重新求解");
     teachSay("纸 " + j.width_mm.toFixed(0) + "×" + j.height_mm.toFixed(0)
       + " mm，桌子转了 " + j.rot_deg.toFixed(1) + "°，法兰 z=" + j.flange_z.toFixed(1)
       + "，不平度 " + j.flatness_mm.toFixed(1) + " mm"
       + (warn.length ? " · " + warn.join("；") : " · 已写进参数，规划立刻用它"),
       warn.length ? "#fbbf24" : "#86efac");
-    teachRefresh();
+    if (SIM_MODE) await teachRefresh(); else teachRefresh();
     loadConfig(false);
   } catch (e) {
     teachSay("标定失败：" + ((e && e.message) || e), "#fca5a5");
@@ -2763,6 +3265,7 @@ async function teachSolve() {
 // 把已标定的工作区重新装回参数。改了参数、换了机器、或者只是发现
 // 「按法兰高度」被关掉了——都用这个，不要手改那两个开关。
 async function teachApply() {
+  padDropPlan();
   try {
     const j = await jpost("/teach/apply", {});
     if (!j.ok) {
@@ -2782,6 +3285,8 @@ async function teachApply() {
 // 忘掉工作区：换纸、换桌子。**同时关掉那两个开关**——只删文件的话，
 // 参数还停在「按法兰高度」上，那是给旧纸用的。
 async function teachForget() {
+  if (!confirm("忘掉已保存的纸面标定？")) return;
+  padDropPlan();
   try {
     const j = await jpost("/teach/forget", {});
     teachSay("已忘掉工作区" + (j.removed ? "" : "（本来就没有文件）")
@@ -2794,15 +3299,28 @@ async function teachForget() {
 }
 
 async function teachClear() {
+  if (SIM_MODE) {
+    if (teachSimBusy) return;
+    teachSimReady = null;
+    teachSimBusy = true;
+    teachSimRender();
+  }
   try {
-    const j = await (await fetch("/teach/clear", {
+    const r = await apiFetch("/teach/clear", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({})
-    })).json();
+    });
+    const j = await r.json();
+    if (SIM_MODE && (!r.ok || !j.ok)) throw new Error(j.error || "未清空纸角");
     teachRender(j);
-    teachSay("已清空，从左上角重新开始");
+    teachSay(SIM_MODE ? "已清空。" + teachSimHint("tl") : "已清空，从左上角重新开始");
   } catch (e) {
     teachSay("清空失败：" + ((e && e.message) || e), "#fca5a5");
+  } finally {
+    if (SIM_MODE) {
+      teachSimBusy = false;
+      teachSimRender();
+    }
   }
 }
 
@@ -2813,7 +3331,8 @@ async function teachClear() {
 async function teachHeight() {
   const el = $("heightMsg");
   const say = (m, c) => { if (el) { el.textContent = m; el.style.color = c || ""; } };
-  if (!live) { say("演示模式：不用定高度；真机接入后拖动示教来定。", "#fbbf24"); return; }
+  if (!await askReal(null, "heightMsg")) return;
+  padDropPlan();
   say("读取中…");
   try {
     const j = await jpost("/teach/height", {});
@@ -2824,7 +3343,8 @@ async function teachHeight() {
       j.applied ? "#86efac" : "#fbbf24");
     teachRefresh();
   } catch (e) {
-    say("定高度失败：" + ((e && e.message) || e), "#fca5a5");
+    say(SIM_MODE && e.stage === "upright" ? "模拟笔杆偏差超过容差，未记录写字高度。"
+      : "定高度失败：" + ((e && e.message) || e), "#fca5a5");
   }
 }
 
@@ -2845,9 +3365,9 @@ function wizSet(i, cls, stat) {
 
 function wizRender() {
   if (!$("wiz1")) return;
-  const demo = !live;
+  const demo = !!targetIssue(armState);
   if ($("wizMode")) {
-    $("wizMode").textContent = demo ? "演示模式" : "真机";
+    $("wizMode").textContent = demo ? "只预览" : (armSim ? "拟真" : "真机");
     $("wizMode").style.color = demo ? "#a5b4fc" : "#4ade80";
   }
   const a = TEACH.area;
@@ -2857,13 +3377,13 @@ function wizRender() {
   if (demo) { c1 = "skip"; s1 = "跳过"; }
   else if (cal) { c1 = "done"; s1 = a.width_mm.toFixed(0) + "×" + a.height_mm.toFixed(0) + " mm"; }
   else if (a && a.ready) { c1 = "warn"; s1 = "已标定·未启用"; }
-  else { c1 = ""; s1 = "拖动示教：左上 → 右下"; }
+  else { c1 = ""; s1 = SIM_MODE ? "移动并记角：左上 → 右下" : "拖动示教：左上 → 右下"; }
   wizSet(1, c1, s1);
 
   let c2, s2;
   if (demo) { c2 = "skip"; s2 = "跳过"; }
   else if (cal) { c2 = "done"; s2 = "写字高度 z=" + a.flange_z.toFixed(1); }
-  else { c2 = ""; s2 = "拖动示教按笔到纸面"; }
+  else { c2 = ""; s2 = SIM_MODE ? "从模拟反馈读取高度" : "拖动示教按笔到纸面"; }
   wizSet(2, c2, s2);
 
   const nSteps = (PAD.steps && PAD.steps.length) || 0;
@@ -2875,8 +3395,8 @@ function wizRender() {
   wizSet(3, nSteps ? "done" : "", s3);
 
   let c4 = "", s4 = "待命";
-  if (PAD.playing) { c4 = "now"; s4 = "执行中…"; }
-  else if (nSteps) { s4 = "可下发"; }
+  if (PAD.running) { c4 = "now"; s4 = "提交中…"; } else if (PAD.playing) { s4 = "只播放模型"; }
+  else if (nSteps) { s4 = "请核对执行台"; }
   wizSet(4, c4, s4);
 
   // 当前步 = 第一个没做完的；换步时自动收起做完的、展开当前的。
@@ -2886,21 +3406,16 @@ function wizRender() {
     WIZ.cur = cur;
     for (let i = 1; i <= 4; i++) {
       const el = $("wiz" + i);
-      if (el) el.classList.toggle("open", i === cur);
+      if (el && !el.contains(document.activeElement)) { el.classList.toggle("open", i === cur); syncDisclosure(el); }
     }
   }
 }
 
 // 第 4 步的「开始写」只是入口：真正的校验/下发仍在底部动作台，两边不重复造轮子。
 function wizSend() {
-  const b = $("btnDockSend");
-  if (b && !b.disabled) { b.click(); return; }
-  const msg = $("padMsg");
-  if (msg) {
-    msg.textContent = !(PAD.steps && PAD.steps.length)
-      ? "先在第 3 步规划：输入字点「写字」，或手绘后点「预览」"
-      : "真机不在线或未使能：演示模式只能预览动画";
-  }
+  selectTarget("trace");
+  const send = $("btnDockSend");
+  (send.disabled ? $("selTarget") : send).focus();
 }
 
 // ---------------------------------------------------------------- 握笔与笔尖
@@ -2931,7 +3446,7 @@ async function penRefresh(verbose) {
     if (verbose) {
       const g = PEN.grip || {};
       penSay("笔尖 (" + (g.tip_tool || []).join(", ") + ") mm，"
-        + "伸出指尖 " + (g.extend_mm != null ? g.extend_mm : "?") + " mm，"
+        + (SIM_MODE ? "小指侧拳握示意，非实测，" : "伸出指尖 " + (g.extend_mm ?? "?") + " mm，")
         + "来源 " + (g.source || "default")
         + (g.residual_mm != null ? "，标定残差 " + g.residual_mm + " mm" : ""),
         g.source === "calibrated" ? "#86efac" : "#fbbf24");
@@ -2948,6 +3463,7 @@ async function penRefresh(verbose) {
 
 // 切到竖直握笔：笔杆方向和笔尖位置分开存，笔尖不再隐式决定倾斜。
 async function penUpright() {
+  padDropPlan();
   try {
     const tip = [$("numTipX").value, $("numTipY").value, $("numTipZ").value].map(Number);
     const j = await jpost("/pen/upright", { tip_tool: tip, save: true });
@@ -2960,6 +3476,7 @@ async function penUpright() {
 }
 
 async function penGrasp() {
+  if (!await askReal("灵巧手将合拢，确认手指间没有异物？", "penMsg", { arm: false, hand: true })) return;
   const pose = {};
   [["102", "numP102"], ["107", "numP107"], ["103", "numP103"],
    ["104", "numP104"], ["105", "numP105"], ["106", "numP106"]]
@@ -2974,6 +3491,7 @@ async function penGrasp() {
 }
 
 async function penTune() {
+  if (!await askReal("灵巧手将合拢，确认手指间没有异物？", "penMsg", { arm: false, hand: true })) return;
   penSay("正在逐指慢合探测接触位置…（手会动，注意安全）", "#fbbf24");
   try {
     const j = await jpost("/pen/tune", { step_deg: 6, overlap_deg: 4, apply: true });
@@ -2994,6 +3512,7 @@ async function penTune() {
 }
 
 async function penSave() {
+  padDropPlan();
   // 手填的笔尖：改了就直接写盘，source 标成 manual（不是标定出来的）
   const tip = [$("numTipX").value, $("numTipY").value, $("numTipZ").value].map(Number);
   try {
@@ -3014,6 +3533,7 @@ function penTouch() {
 }
 
 async function penSolve() {
+  padDropPlan();
   if (PEN.touches.length < 3) {
     penSay("还差 " + (3 - PEN.touches.length) + " 个触点", "#fbbf24");
     return;
@@ -3032,112 +3552,55 @@ async function penSolve() {
     penSay("标定失败：" + ((e && e.message) || e), "#fca5a5");
   }
 }
-// 写字：输入汉字 → 服务端取笔顺中心线 → 生成多段轨迹 → 画进三维。
-// 和手绘走的是**同一条**规划与下发链路，只是点的来源不同，所以后面
-// 的预览 / 下发 / 步进提示全都不用改。
 async function hanziPlan(mode) {
-  const text = ($("txtHanzi").value || "").trim();
-  if (!text) {
+  if (!$("txtHanzi").value.trim()) {
     $("txtHanzi").focus();
-    if ($("w3stat")) { $("w3stat").textContent = "先输入要写的字"; $("w3stat").style.color = "#fbbf24"; }
+    WIZ.note3 = "请先输入要写的字";
+    wizRender();
     return;
   }
-  if (PAD.busy) return;
-  const play = mode === "play";
-  PAD.busy = true;
-  WIZ.note3 = "规划中…";
-  if ($("w3stat")) { $("w3stat").textContent = "规划中…"; $("w3stat").style.color = "#fbbf24"; }
-  $("padMsg").textContent = "取笔顺中…";
-  $("padMsg").style.color = "";
-  try {
-    const r = await fetch("/arm/text", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        text: text,
-        em_mm: Number($("numEm").value) || 120,
-        gap_mm: Number($("numGap").value) || 18,
-        apply: false,
-        config: { mirror_x: $("cbMirrorX").checked, mirror_y: $("cbMirrorY").checked },
-      }),
-    });
-    const j = await r.json();
-    if (!j.ok) {
-      $("padMsg").textContent = "写字失败：" + (j.error || "未知");
-      $("padMsg").style.color = "#fca5a5";
-      if ($("w3stat")) { $("w3stat").textContent = "失败"; $("w3stat").style.color = "#fca5a5"; }
-      WIZ.note3 = "失败";
-      return;
-    }
-    const rep = j.report;
-    $("padMsg").textContent = "「" + text + "」" + rep.n_strokes + " 笔 / "
-      + rep.n_joints + " 点 / " + rep.length_mm + " mm 书写 + "
-      + (rep.travel_mm || 0) + " mm 空中 / " + rep.duration_s + " s";
-    $("padMsg").style.color = (rep.failed || (j.warnings || []).length) ? "#fbbf24" : "#86efac";
-    $("padStat").textContent = "「" + text + "」" + rep.n_strokes + " 笔";
-    // 手绘那边先清掉，避免两套坐标混在一起
-    PAD.strokes = []; PAD.pts = []; padRedraw();
-    PAD.kinds = j.kinds || [];
-    padShowTip(j.tip_path || [], j.z_write, j.z_travel);
-    PAD.steps = j.steps || [];
-    PAD.durationMs = Math.max(800, (rep.duration_s || 8) * 1000);
-    PAD.previewed = true;
-    WIZ.note3 = null;
-    setStep(2);
-    if (play) { startPadPlayback(); }
-    else { stopTrace(); padTraceTo(PAD.steps.length - 1); }
-    setDockRes("「" + text + "」" + rep.n_strokes + " 笔 · " + rep.n_joints + " 点 · "
-      + rep.length_mm + " mm", rep.failed ? "#fbbf24" : "#86efac");
-    setDockProg(1);
-    updatePadSendState(); syncDock();
-  } catch (e) {
-    $("padMsg").textContent = "请求失败：" + ((e && e.message) || e);
-    $("padMsg").style.color = "#fca5a5";
-    if ($("w3stat")) { $("w3stat").textContent = "失败"; $("w3stat").style.color = "#fca5a5"; }
-    WIZ.note3 = "失败";
-  } finally {
-    PAD.busy = false;
+  if ($("cbPadPhysics").checked) {
+    reportTargetIssue("接触力回放目前只支持手绘。生成文字预览前请取消「物理回放」。", "padMsg");
+    return;
   }
+  await previewWriting("text", null, mode);
 }
 
 async function padSend(force) {
-  const strokes = padAllStrokes();
-  if (PAD.busy || !strokes.length) return;
-  const physics = $("cbPadPhysics").checked;
-  const warn = physics
-    ? "物理仿真：只回放这条轨迹算接触力/滑移，不会下发真机。\n\n继续？"
-    : (force
-      ? "⚠ 强制下发（force=true）：跳过碰撞红线和视觉时效，服务端仍会拦手腕超缠、"
-        + "未使能、报警、运动中。\n\n确认工作空间里没有人、且你清楚这条路径的间距？"
-      : "真机会沿这条线走，确认工作空间里没有人、纸面已空？");
-  if (!confirm(warn)) return;
-  PAD.busy = true;
+  const plan = PAD.plan;
+  if (PAD.busy || !plan || !PAD.previewed || plan.failed) {
+    reportTargetIssue("请先生成当前输入的可用预览。", "padMsg");
+    return;
+  }
+  const physics = plan.body.sim === "physics";
+  const config = { ...plan.body.config, hand_home_enabled: plan.hand };
+  const warn = force
+    ? "强制执行会放宽碰撞与视觉检查。确认工作区没有人，而且你清楚路径的间距？"
+    : "机械臂会沿当前书写计划运动。确认工作空间里没有人、纸面已空？";
+  if (!physics && !await askReal(warn, "padMsg", { hand: plan.hand, enabled: true, force })) return;
+  // 等待设备状态或确认期间仍可编辑，过时计划不能继续提交。
+  if (PAD.plan !== plan || PAD.busy) return;
+  PAD.busy = true; PAD.running = !physics;
+  const startedStop = stopVersion;
   setStep(physics ? 2 : 3);
-  $("padMsg").textContent = physics ? "物理仿真中…" : "真机执行中…";
+  $("padMsg").textContent = physics ? "物理模型回放中…" : "正在向" + (SIM_MODE ? "拟真" : "真机") + "提交书写…";
   const t0 = performance.now();
   try {
-    const r = await fetch("/arm/trace", {
+    const r = await apiFetch(plan.endpoint, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ strokes: strokes, apply: true,
-                             closed: $("cbPadClosed").checked,
-                             home: $("cbHome").checked,
-                             hand_pose: $("selHandPose").value,
-                             sim: physics ? "physics" : "",
-                             config: { mirror_x: $("cbMirrorX").checked,
-                                       mirror_y: $("cbMirrorY").checked },
-                             force: !!force,
-                             speed: Math.max(1, Math.min(100, Number($("enSpeed").value) || 20)) }),
+      body: JSON.stringify({ ...plan.body, config, preview_token: plan.token,
+        apply: !physics, force: !physics && !!force }),
     });
     const j = await r.json();
+    if (startedStop !== stopVersion) return;
     padShowPhysics(j.physics);
-    if (j.physics) {
-      // 物理仿真没有 dispatch 段：moved 恒为 False，结果就是那三个力和滑移
-      $("padMsg").textContent = j.reason || "物理仿真（未下发真机）";
+    if (physics && j.ok && j.physics) {
+      $("padMsg").textContent = j.reason || "物理模型回放完成，设备未动";
       $("padMsg").style.color = "#86efac";
-      setDockRes("物理仿真（未下发真机）· 结果见写字板", "#86efac");
-      syncDock();
-      poll();
+      setDockRes("物理模型回放完成 · 设备未动 · 结果见写字板", "#86efac");
       return;
     }
+    j.ok = r.ok && j.ok && j.moved === true && !physics;
     const d = j.dispatch || {};
     const tm = j.timings || {};
     const step = (j.report && j.report.max_joint_step_deg) || 0;
@@ -3154,12 +3617,12 @@ async function padSend(force) {
          + "（接近 " + (tm.approach == null ? "?" : tm.approach)
          + " / 书写 " + (tm.start == null || tm.write == null ? "?" : (tm.write - tm.start).toFixed(1))
          + "）")
-      : ("未执行：" + (j.reason || j.error || "未知"));
+      : ("执行未确认：" + (j.reason || j.error || "未知"));
     $("padMsg").style.color = j.ok ? "#86efac" : "#fca5a5";
-    if (j.ok) { PAD.previewed = false; updatePadSendState(); }
+    if (PAD.plan === plan) { PAD.previewed = false; }
     // 结果行统一用「点 / 混合 / 跳变 / 耗时」四项，和录制、动作库一致
     if (j.ok) {
-      setStep(4);
+      setStep(j.complete === true || j.arrived === true ? 4 : 3);
       setDockRes((j.steps_done || 0) + " 点 · "
         + (d.blend || ("cp=" + (d.cp == null ? "?" : d.cp)))
         + (d.blend_fallback ? " · " + d.blend_fallback + " 点退回停车" : "")
@@ -3169,15 +3632,19 @@ async function padSend(force) {
       setDockProg(1);
     } else {
       setStep(1);
-      setDockRes("未执行：" + (j.reason || j.error || "未知"), "#fca5a5");
+      const prefix = j.motion_status === "partial_or_unknown"
+        ? "可能已移动，请核对反馈后再操作：" : "执行未确认：";
+      setDockRes(prefix + (j.reason || j.error || "未知"), "#fca5a5");
     }
     syncDock();
     poll();
   } catch (e) {
-    $("padMsg").textContent = "请求失败：" + ((e && e.message) || e);
+    if (startedStop !== stopVersion) return;
+    if (PAD.plan === plan) PAD.previewed = false;
+    $("padMsg").textContent = "结果未知：" + e.message + "。请先核对反馈，不要直接重试。";
     $("padMsg").style.color = "#fca5a5";
   } finally {
-    PAD.busy = false;
+    PAD.busy = false; PAD.running = false; syncDock(); wizRender();
   }
 }
 
@@ -3187,7 +3654,7 @@ let actTimer = null;
 
 async function loadArmActions() {
   try {
-    const j = await (await fetch("/arm/actions")).json();
+    const j = await (await apiFetch("/arm/actions")).json();
     const row = $("actRow");
     row.innerHTML = "";
     (j.actions || []).forEach(a => {
@@ -3200,8 +3667,8 @@ async function loadArmActions() {
         b.classList.add("on");
         ACT_NAME = a.name;
         ACT_PREVIEW = false;
-        syncDock();
-        runArmAction(a.name);
+        selectTarget("action");
+        runArmAction(a.name, false);
       };
       row.appendChild(b);
     });
@@ -3250,138 +3717,60 @@ function startPadPlayback(opts) {
   updatePadSpeedHint();
 }
 
-// 归位：把机械臂抬到配置里的高位姿态。仿真里只摆模型；真机在线时走 /arm/joints。
-async function padHome() {
-  stopTrace();
-  const real = !!(live && armEnabled);
-  $("padMsg").textContent = real ? "归位中（臂 + 手）…" : "归位（仿真）…";
+async function padHome() { await homeOrReset(false); }
+async function padReset() { await homeOrReset(true); }
+
+async function homeOrReset(reset) {
+  if (dockBusy || PAD.busy || stopBusy) return;
+  dockBusy = true; syncDock();
+  const label = reset ? "重置" : "抬升";
+  const startedStop = stopVersion;
   try {
-    const j = await (await fetch("/arm/home", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ apply: real, hand: $("selHandPose").value }),
-    })).json();
-    if (!j.ok) {
-      $("padMsg").textContent = "归位失败：" + (j.reason || j.error || "未知");
-      $("padMsg").style.color = "#fca5a5";
+    const s = await readArmStatus();
+    if (s?.online !== true) {
+      // /arm/home 带 hand 时即使 apply:false 也会摆手；离线只动本地模型。
+      const home = PAD.cfg?.home?.joints;
+      if (!Array.isArray(home)) throw new Error("未取得高位姿态参数，请先重读参数");
+      padDropPlan(); setFollow(false);
+      joints = home.slice(); target = home.slice();
+      syncSliders(); updatePoseTable(poseOf(linkFrames(joints)), false);
+      setDockRes("已摆放本地模型，未移动设备或清除设备手腕累计。", "#86efac");
       return;
     }
-    const arm = (j.arm_joints || []).map(v => Number(v).toFixed(0)).join("/");
-    const hand = j.hand && j.hand.pose ? j.hand.pose : "—";
-    if (!real) {
-      joints = (j.arm_joints || joints).slice();
-      target = joints.slice();
-      syncSliders(); updatePoseTable(poseOf(linkFrames(joints)), false);
-    }
-    $("padMsg").textContent = "已归位：臂 " + arm + "，手 " + hand
-      + (real ? "" : "（仿真，只动模型）");
-    $("padMsg").style.color = "#86efac";
-    poll();
-  } catch (e) {
-    $("padMsg").textContent = "归位请求失败：" + ((e && e.message) || e);
-    $("padMsg").style.color = "#fca5a5";
-  }
+    if (startedStop !== stopVersion || !await askReal(reset ? "机械臂将抬至基准位置、摆手并清除手腕累计。确认工作区无人？"
+      : "机械臂将抬至高位，灵巧手将变为选定手型。确认工作区无人？", "padMsg", { hand: true, enabled: true })) return;
+    padDropPlan();
+    setDockRes(label + "请求已提交…");
+    const j = await jpost(reset ? "/arm/reset" : "/arm/home", { apply: true, hand: $("selHandPose").value });
+    if (startedStop !== stopVersion) return;
+    if (!j.ok || !j.moved) throw new Error(j.reason || j.error || "服务未确认机械臂动作");
+    const note = reset ? " · 偏差 " + Number(j.max_delta_deg).toFixed(1) + "°" : "";
+    setDockRes(label + "已返回结果" + note + "；输入保留，执行前请重做预览。", "#86efac");
+  } catch (e) { if (startedStop === stopVersion) reportTargetIssue(label + "未获确认：" + e.message, "padMsg"); }
+  finally { dockBusy = false; syncDock(); poll(); }
 }
 
-// 重置 / 校准：回基准位姿 + 手腕累计扭转清零 + 手型归位，然后清掉画板上的计划。
-// 和「抬升」的区别：抬升只求别贴桌面，重置还要把运行期攒下来的状态一起清掉，
-// 否则下一轮书写带着上一轮的 J4/J6 累计扭转、一开口就要绕整圈。
-// 重新连接真机：把「探接口 → 连反馈口 → 读状态」三个阶段都摊给用户看，
-// 而不是丢一句「连不上」。真机没接就明确说没接，不装作连上了。
 async function armReconnect() {
   const btn = $("btnReconnect");
-  if (!btn || btn.disabled) return;
+  if (btn.disabled || simTransition || dockBusy || PAD.busy || armBusy || armActBusy || stopBusy) return;
+  if (SIM_MODE && !simSession) { location.href = "/sim"; return; }
+  if (!confirm(SIM_MODE ? "确认退出当前拟真实例？"
+    : "重新连接实际机械臂会影响使用本服务的其他页面。确认重连？")) return;
   btn.disabled = true;
-  const say = (t, c) => { $("mode").textContent = t; $("mode").style.color = c || ""; };
-  say("正在读取接口…");
+  simIssue = ""; simTransition = SIM_MODE ? "正在退出拟真…" : "正在重连机械臂…";
+  padDropPlan(); checkedPath = null; REC.previewed = false; ACT_PREVIEW = false;
+  renderSource(); updateEnableUI(); syncDock();
   try {
-    const ip = ARM_IP || "192.168.5.1";
-    say("正在连接 " + ip + "…");
-    const j = await (await fetch("/arm/attach", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ip: ip }),
-    })).json();
-    if (!j.ok) {
-      appArmError = j.error || "连接失败";
-      say("接口未连接");
-      live = false;
-      renderSource();
-      $("mode").style.color = "#fca5a5";
-      setTimeout(() => { $("mode").style.color = ""; }, 3000);
-      return;
-    }
-    say("接口已连接，读取状态…");
-    await poll();
-    if (live) {
-      say("真机已连接", "#86efac");
-      $("mode").style.color = "#86efac";
-    } else {
-      say("反馈口无数据");
-      $("mode").style.color = "#fca5a5";
-    }
-    setTimeout(() => { $("mode").style.color = ""; }, 4000);
+    const j = await jpost(SIM_MODE ? "/sim/exit" : "/arm/attach", SIM_MODE ? {} : { ip: ARM_IP || "192.168.5.1" });
+    if (!j.ok) throw new Error(j.error || j.reason || "接口未确认");
+    if (SIM_MODE) { simSession = null; location.href = "/sim"; return; }
+    setDockRes("重连请求完成；请核对设备反馈。");
   } catch (e) {
-    say("连接失败");
-    $("mode").style.color = "#fca5a5";
-  } finally {
-    btn.disabled = false;
-    renderSource();
+    if (SIM_MODE && e.code === "sim_busy") simIssue = e.message;
+    else if (SIM_MODE) invalidateSim("退出未获确认：" + e.message + "。请到「开始练习」查看状态。");
+    else simIssue = "切换未获确认：" + e.message;
   }
-}
-
-async function padReset() {
-  stopTrace();
-  const real = !!(live && armEnabled);
-  const tip = real
-    ? "重置会让真机回基准位姿（关节角见参数页「归位关节角」），并清除手腕累计扭转。\n\n确认工作空间里没有人？"
-    : "重置：仿真里只摆模型 + 清状态。";
-  if (!confirm(tip)) return;
-  $("padMsg").textContent = real ? "重置中（臂 + 手）…" : "重置（仿真）…";
-  $("padMsg").style.color = "";
-  try {
-    const j = await (await fetch("/arm/reset", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ apply: real, hand: $("selHandPose").value }),
-    })).json();
-    if (!j.ok) {
-      $("padMsg").textContent = "重置失败：" + (j.reason || j.error || "未知");
-      $("padMsg").style.color = "#fca5a5";
-      setDockRes("重置失败：" + (j.reason || j.error || "未知"), "#fca5a5");
-      return;
-    }
-    if (!real) {
-      joints = (j.arm_joints || joints).slice();
-      target = joints.slice();
-      syncSliders(); updatePoseTable(poseOf(linkFrames(joints)), false);
-    }
-    padDropPlan();          // 计划作废：位置变了，旧轨迹不能再下发
-    padRedraw();
-    const arm = (j.arm_joints || []).map(v => Number(v).toFixed(0)).join("/");
-    const dev = (j.max_delta_deg == null) ? "?" : Number(j.max_delta_deg).toFixed(1);
-    $("padMsg").textContent = "已重置：臂 " + arm + " · 最大偏差 " + dev + "°"
-      + (real ? "" : "（仿真，只动模型）") + " · 画板保留";
-    $("padMsg").style.color = "#86efac";
-    setDockRes("已重置 · 基准偏差 " + dev + "° · 画板保留，重新「预览」后可下发", "#86efac");
-    setDockProg(0);
-    syncDock();
-    poll();
-  } catch (e) {
-    $("padMsg").textContent = "重置请求失败：" + ((e && e.message) || e);
-    $("padMsg").style.color = "#fca5a5";
-  }
-}
-
-// 下发按钮只有在「真机在线 + 已使能 + 已经预览过」时可用。
-// 现在三路目标共用这个按钮，所以判据要跟着 dockTarget 走。
-function updatePadSendState() {
-  const btn = $("btnDockSend");
-  if (!btn) return;
-  if (dockTarget !== "trace") { syncDock(); return; }
-  const ok = !!(live && armEnabled && PAD.previewed);
-  btn.disabled = !ok;
-  btn.title = ok ? "沿这条轨迹动真机"
-    : (!PAD.previewed ? "先预览"
-       : (!live ? "真机不在线" : "臂未使能"));
-  if ($("targetMeta")) $("targetMeta").textContent = targetMeta();
+  finally { simTransition = ""; btn.disabled = false; if (!SIM_MODE) await poll(); renderSource(); }
 }
 
 // ---------------------------------------------------------------- 视角预设
@@ -3391,9 +3780,14 @@ const CAM_PRESETS = {};
 function padCamTarget() {
   const cfg = PAD.cfg;
   if (!cfg || !cfg.region) return { cx: 0.05, cy: -0.33, z: 0.25 };
+  if (PAD.area?.ready && PAD.area.tip_delta_mm) {
+    const [dx, dy, dz] = PAD.area.tip_delta_mm, [tl, , br] = PAD.area.corners;
+    return { cx: ((tl[0]+br[0])/2+dx)/1000, cy: ((tl[1]+br[1])/2+dy)/1000,
+      z: (PAD.area.flange_z + dz)/1000 };
+  }
   const [x0, x1] = cfg.region.x;
   const [y0, y1] = cfg.region.y;
-  return { cx: (x0 + x1) / 2000, cy: (y0 + y1) / 2000, z: (cfg.paper_z || 250) / 1000 };
+  return { cx: (x0 + x1) / 2000, cy: (y0 + y1) / 2000, z: (cfg.paper_z ?? 250) / 1000 };
 }
 
 function setCamPreset(name) {
@@ -3537,105 +3931,87 @@ function animateArmSteps(steps, intervalMs) {
   tick();
 }
 
-async function runArmAction(name) {
-  if (armActBusy) return;
-  const real = live && armEnabled;
-  if (real && !confirm("真机会从当前姿态开始做这个动作，确认工作空间里没有人？")) return;
-  armActBusy = true;
-  ACT_NAME = name;
-  if (actTimer) { clearTimeout(actTimer); actTimer = null; }
-  setStep(real ? 3 : 2);
-  $("actMsg").textContent = real ? "真机执行中…" : "生成预览…";
-  $("actMsg").style.color = "";
+async function runArmAction(name, apply = false, force = false) {
+  if (!name || armActBusy) return;
+  if (apply && !await askReal(force ? "强制执行会放宽检查，确认周围无人？" : "即将执行选定动作，确认周围无人？", "actMsg", { enabled: true, force })) return;
+  if (ACT_NAME !== name || armActBusy) return;
+  const startedStop = stopVersion;
+  armActBusy = true; ACT_PREVIEW = false; syncDock();
+  setStep(apply ? 3 : 1);
   try {
-    const r = await fetch("/arm/action", {
-      method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: name, apply: real,
-        speed: Math.max(1, Math.min(100, Number($("enSpeed").value) || 20)),
-      }),
-    });
-    const j = await r.json();
-    if (!j.ok) {
-      let msg = "未执行：" + (j.reason || j.error || "未知");
-      if (j.steps_done && j.steps) msg += "（已做 " + j.steps_done.length + "/" + j.steps.length + " 段）";
-      $("actMsg").textContent = msg;
-      $("actMsg").style.color = "#fca5a5";
-      setDockRes(msg, "#fca5a5");
-      setStep(1);
-      poll();
-      return;
-    }
-    if (j.moved) {
-      const mm = (j.min_clearance_mm != null) ? "，最小间距 " + j.min_clearance_mm + " mm" : "";
-      const msg = (j.complete ? "已执行完" : "已执行")
-        + " " + (j.steps_done || []).length + "/" + j.steps.length + " 段"
-        + "，预计 " + j.estimate_s + " s" + mm;
-      $("actMsg").textContent = msg;
-      $("actMsg").style.color = j.complete ? "#86efac" : "#fca5a5";
-      setDockRes(msg, j.complete ? "#86efac" : "#fca5a5");
-      setStep(j.complete ? 4 : 3);
-      setDockProg(1);
-      poll();
-      return;
-    }
-    ACT_PREVIEW = true;
-    if (!live) {
-      animateArmSteps(j.steps);
-      setDockRes((j.steps || []).length + " 段 · 预计 " + j.estimate_s + " s", "#86efac");
-      setDockProg(1);
+    const j = await jpost("/arm/action", { name, apply, force: apply && force, speed: Number($("enSpeed").value) || 20 });
+    if (startedStop !== stopVersion || ACT_NAME !== name) return;
+    if (!j.ok || (apply && !j.moved)) throw new Error(j.reason || j.error || "服务未确认");
+    if (apply) {
+      $("actMsg").textContent = "执行反馈：" + (j.steps_done || []).length + "/" + j.steps.length + " 段";
+      setDockRes($("actMsg").textContent); setStep(j.complete ? 4 : 3);
     } else {
-      const msg = "真机在线但未使能：先使能才会动（计划已生成）";
-      $("actMsg").textContent = msg;
-      $("actMsg").style.color = "#fca5a5";
-      setDockRes(msg, "#fca5a5");
+      ACT_PREVIEW = true; animateArmSteps(j.steps); setStep(2);
+      setDockRes("模型预览 · 设备未动", "#86efac");
     }
-    syncDock();
   } catch (e) {
-    $("actMsg").textContent = "请求失败：" + ((e && e.message) || e);
-    $("actMsg").style.color = "#fca5a5";
-    setDockRes("请求失败", "#fca5a5");
-  } finally {
-    armActBusy = false;
-  }
+    if (startedStop === stopVersion) reportTargetIssue((apply ? "执行未获确认：" : "预览失败：") + e.message, "actMsg");
+  } finally { armActBusy = false; syncDock(); poll(); }
 }
 
 // ---------------------------------------------------------------- 工作域与卡片
 const PAGES = {
-  pg1: ["轨迹", "画 → 规划 → 执行"],
-  pg2: ["姿态", "关节 / 存档 / 位姿"],
-  pg3: ["录制", "记一段 → 存 → 回放"],
+  pg1: ["写字与画线", "准备纸面 → 预览 → 执行"],
+  pg2: ["查看姿态", "摆模型、检查位置、保存姿态"],
+  pg3: ["录制动作", "记一段 → 保存 → 预览"],
   pg4: ["动作库", "程序动作"],
-  pg5: ["安全", "间距 / 走线"],
+  pg5: ["间距检查", "模型估算，不替代现场安全检查"],
   pg6: ["视觉", "标定 / 叠加"],
-  pg7: ["参数", "全部可调项"],
+  pg7: ["工程参数", "纸面、速度、笔法与反解等设置"],
 };
 
-function showPage(id) {
+function showPage(id, focus = false) {
   for (const k of Object.keys(PAGES)) {
     const el = $(k);
     if (el) el.style.display = (k === id) ? "block" : "none";
   }
   document.querySelectorAll(".ritem").forEach(b => {
-    b.classList.toggle("on", b.dataset.pg === id);
+    const active = b.dataset.pg === id;
+    b.classList.toggle("on", active);
+    b.setAttribute("aria-pressed", String(active));
+    b.setAttribute("aria-controls", b.dataset.pg);
   });
   const meta = PAGES[id];
   if (meta) { $("ptitle").textContent = meta[0]; $("psub").textContent = meta[1]; }
-  try { history.replaceState(null, "", "/arm3d?panel=" + id); } catch (e) {}
+  if (focus) $("ptitle").focus();
+  if (focus) {
+    const url = new URL(location.href);
+    url.searchParams.set("panel", id === "pg1" ? "trace" : id);
+    history.replaceState(null, "", url);
+  }
 }
 
+function syncDisclosure(el) {
+  const h = el.firstElementChild;
+  h.setAttribute("aria-expanded", String(el.classList.contains("open")));
+}
+function bindDisclosure(h) {
+  const box = h.parentElement;
+  h.tabIndex = 0;
+  h.setAttribute("role", "button");
+  syncDisclosure(box);
+  h.onclick = () => { box.classList.toggle("open"); syncDisclosure(box); };
+  h.onkeydown = (e) => {
+    if (e.target === h && (e.key === "Enter" || e.key === " ")) { e.preventDefault(); h.click(); }
+  };
+}
 function initCards() {
   document.querySelectorAll(".card>h2").forEach(h => {
-    h.onclick = () => h.parentElement.classList.toggle("open");
+    bindDisclosure(h);
   });
   $("btnCollapse").onclick = () => {
-    const cards = [...document.querySelectorAll(".pbody .card")];
+    const cards = [...document.querySelectorAll(".pbody .card")].filter(c => c.offsetParent !== null);
     const anyOpen = cards.some(c => c.classList.contains("open"));
-    cards.forEach(c => c.classList.toggle("open", !anyOpen));
+    cards.forEach(c => { c.classList.toggle("open", !anyOpen); syncDisclosure(c); });
     $("btnCollapse").textContent = anyOpen ? "展开" : "折叠";
   };
   document.querySelectorAll(".ritem").forEach(b => {
-    b.onclick = () => showPage(b.dataset.pg);
+    b.onclick = () => showPage(b.dataset.pg, true);
   });
 }
 
@@ -3649,7 +4025,16 @@ function fmtVal(v) {
   return String(v);
 }
 
+let paramDraft = {}, paramSaving = false;
+function draftParams(update) {
+  Object.assign(paramDraft, update);
+  $("btnParamSave").disabled = $("btnTraceParamSave").disabled = paramSaving;
+  sayChanged($("paramStat"), "有未保存修改");
+  sayChanged($("traceParamStat"), "有未保存修改");
+}
+
 function paramInput(spec, value) {
+  if (Object.hasOwn(paramDraft, spec.key)) value = paramDraft[spec.key];
   const k = spec.key;
   let el;
   if (spec.kind === "num") {
@@ -3657,11 +4042,11 @@ function paramInput(spec, value) {
     el.type = "number"; el.className = "pv";
     el.min = spec.min; el.max = spec.max; el.step = spec.step || 1;
     el.value = value;
-    el.onchange = () => pushParams({ [k]: Number(el.value) });
+    el.onchange = () => draftParams({ [k]: el.valueAsNumber });
   } else if (spec.kind === "bool") {
     el = document.createElement("input");
     el.type = "checkbox"; el.checked = !!value;
-    el.onchange = () => pushParams({ [k]: el.checked });
+    el.onchange = () => draftParams({ [k]: el.checked });
   } else if (spec.kind === "choice") {
     el = document.createElement("select");
     el.className = "pv";
@@ -3671,7 +4056,7 @@ function paramInput(spec, value) {
       el.appendChild(o);
     });
     el.value = value;
-    el.onchange = () => pushParams({ [k]: el.value });
+    el.onchange = () => draftParams({ [k]: el.value });
   } else if (spec.kind === "pair" || spec.kind === "joints") {
     el = document.createElement("div");
     el.style.display = "flex"; el.style.gap = "4px";
@@ -3684,7 +4069,7 @@ function paramInput(spec, value) {
       if (spec.min != null) inp.min = spec.min;
       if (spec.max != null) inp.max = spec.max;
       if (spec.step != null) inp.step = spec.step;
-      inp.onchange = () => pushParams({ [k]: inputs.map(x => Number(x.value)) });
+      inp.onchange = () => draftParams({ [k]: inputs.map(x => x.valueAsNumber) });
       inputs.push(inp);
       el.appendChild(inp);
     }
@@ -3726,22 +4111,27 @@ function renderParamTable(host, specs) {
 }
 
 async function pushParams(updates) {
+  padDropPlan();
   try {
-    const j = await (await fetch("/arm/trace/config", {
+    const j = await (await apiFetch("/arm/trace/config", {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(updates),
     })).json();
     if (!j.ok) { setDockRes("参数未保存：" + (j.error || ""), "#fca5a5"); return; }
-    applyConfig(j);
-    $("paramStat").textContent = "已保存";
+    const saved = await jget("/arm/trace/config");
+    if (!saved.ok) throw new Error(saved.error || "无法读回参数");
+    applyConfig(saved);
+    $("paramStat").textContent = "已保存并读回";
     $("paramStat").style.color = "#86efac";
-    setTimeout(() => { $("paramStat").textContent = "已同步"; $("paramStat").style.color = ""; }, 1600);
+    return true;
   } catch (e) {
-    setDockRes("参数请求失败", "#fca5a5");
+    setDockRes("参数未确认：" + e.message, "#fca5a5");
+    return false;
   }
 }
 
 function applyConfig(j) {
+  if (PAD.cfg && JSON.stringify(PAD.cfg) !== JSON.stringify(j)) padDropPlan();
   PARAMS = j.params || PARAMS;
   PARAM_VALUES = j;
   const easy = PARAMS.filter(s => s.group === "采样与平滑" || s.group === "纸面");
@@ -3785,6 +4175,7 @@ function setDockResTarget() {
 
 function targetMeta() {
   if (dockTarget === "trace") {
+    if (PAD.plan?.kind === "text") return "文字「" + PAD.plan.body.text + "」 · " + PAD.plan.nStrokes + " 笔";
     const n = padStrokeCount();
     if (!n) return "画板为空";
     return PAD.steps ? (n + " 笔 · " + PAD.steps.length + " 点") : ("已画 " + n + " 笔");
@@ -3798,37 +4189,38 @@ function targetMeta() {
 }
 
 function previewed(t) {
-  if (t === "trace") return PAD.previewed;
+  if (t === "trace") return PAD.previewed && PAD.plan && !PAD.plan.failed;
   if (t === "record") return REC.previewed;
   if (t === "action") return !!ACT_PREVIEW;
   return !!checkedPath;
 }
 
+function selectTarget(kind) { dockTarget = kind; syncDock(); }
+function dockReadiness(force = false) {
+  if (dockBusy || PAD.busy || armActBusy || armBusy || stopBusy || REC.busy) return "正在处理其他操作";
+  if (force && dockTarget === "action") return "动作库不开放强制执行";
+  if (force && dockTarget === "trace") return "书写使用普通预览计划，不开放强制执行";
+  const can = previewed(dockTarget);
+  if (dockTarget === "trace" && can && PAD.plan.body.sim === "physics") return force ? "物理回放无需强制" : "";
+  return targetIssue(armState, dockTarget === "trace" && can && PAD.plan.hand)
+    || (!armEnabled ? "请先上使能。" : (!can && !(force && dockTarget === "joints" && !following) ? "请先检查或预览当前任务。" : ""));
+}
 function syncDock() {
   $("selTarget").value = dockTarget;
-  $("targetMeta").textContent = targetMeta();
-  const real = !!(live && armEnabled);
-  const can = previewed(dockTarget);
-  if ($("btnDockSend")) {
-    $("btnDockSend").disabled = dockBusy || !real || !can;
-    $("btnDockSend").title = !real ? "真机不在线或未使能" : (!can ? "先预览" : "");
-  }
-  if ($("btnDockForce")) {
-    // 强制下发（force=true）跳过碰撞红线与视觉时效，但**仍要有东西可发**：
-    // 轨迹必须已经预览过（否则没有关节流），姿态必须已经摆过滑块。
-    const needPlan = (dockTarget === "trace") && !can;
-    $("btnDockForce").disabled = dockBusy || !real || needPlan;
-    $("btnDockForce").title = !real ? "真机不在线或未使能"
-      : (needPlan ? "先预览" : "force=true：跳过碰撞红线和视觉时效，服务端仍拦未使能/报警/运动中");
-  }
-  if ($("btnDockCheck")) {
-    // 校验是「滑块当前姿态 → 目标姿态」这条路，跟随真机时没有手动的目标，才需要禁
-    $("btnDockCheck").disabled = dockBusy || following
-      || dockTarget === "trace" || dockTarget === "record";
-  }
-  if ($("btnDockPlay")) $("btnDockPlay").disabled = dockBusy;
-  if ($("btnDockHome")) $("btnDockHome").disabled = dockBusy;
-  if ($("btnDockReset")) $("btnDockReset").disabled = dockBusy;
+  sayChanged($("targetMeta"), targetMeta());
+  const busy = dockBusy || PAD.busy || armActBusy || armBusy || stopBusy;
+  const why = dockReadiness();
+  const physics = dockTarget === "trace" && PAD.plan?.body.sim === "physics";
+  const send = $("btnDockSend");
+  send.disabled = !!why;
+  sayChanged(send, physics ? "运行物理回放" : (SIM_MODE ? "在拟真执行" : "在真机执行"));
+  sayChanged($("dockHint"), why || (physics ? "只用模型回放，不移动设备。" : "执行会使设备运动。"));
+  const forceWhy = dockReadiness(true);
+  $("btnDockForce").disabled = !!forceWhy;
+  $("btnDockForce").title = forceWhy;
+  $("btnDockCheck").disabled = busy || (dockTarget === "joints" && following);
+  $("btnDockPlay").disabled = busy || dockTarget === "joints";
+  $("btnDockHome").disabled = $("btnDockReset").disabled = busy;
 }
 
 // ---------------------------------------------------------------- 录制
@@ -3860,10 +4252,11 @@ async function recCall(path, body) {
   if (REC.busy) return null;
   REC.busy = true;
   try {
-    const j = await (await fetch(path, {
+    const j = await (await apiFetch(path, {
       method: "POST", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body || {}),
     })).json();
+    if (path === "/arm/record/play") return j;
     if (j.draft) { REC.steps = j.draft.steps || REC.steps; renderRecSteps(); }
     else if (j.steps && Array.isArray(j.steps)) { REC.steps = j.steps; renderRecSteps(); }
     return j;
@@ -3879,7 +4272,7 @@ async function recCall(path, body) {
 
 async function recLoadStore() {
   try {
-    const j = await (await fetch("/arm/record")).json();
+    const j = await (await apiFetch("/arm/record")).json();
     REC.steps = (j.draft && j.draft.steps) || [];
     renderRecSteps();
     renderRecStore(j.actions || []);
@@ -3905,12 +4298,12 @@ function renderRecStore(list) {
     open.className = (REC.name === a.name) ? "on" : "";
     open.onclick = () => { REC.name = a.name; REC.previewed = false;
       $("recSel").textContent = "「" + a.name + "」" + a.steps.length + " 段";
-      renderRecStore(list); setDockRes("已选「" + a.name + "」", ""); syncDock(); };
+      selectTarget("record"); setDockRes("已选「" + a.name + "」；请播放预览。"); };
     const del = document.createElement("button");
     del.className = "del"; del.textContent = "×"; del.title = "删除";
     del.onclick = async () => {
       if (!confirm("删除「" + a.name + "」？文件里也会删掉。")) return;
-      await fetch("/arm/record/delete", { method: "POST",
+      await apiFetch("/arm/record/delete", { method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name: a.name }) }).then(r => r.json()).catch(() => null);
       if (REC.name === a.name) { REC.name = ""; $("recSel").textContent = "—"; }
@@ -3950,8 +4343,9 @@ async function padDemo(name) {
 
 // ---------------------------------------------------------------- 启动
 async function main() {
-  MODEL = await (await fetch("/arm/model")).json();
-  const cellAll = await (await fetch("/arm/cell")).json();
+  if (SIM_MODE) await enterSim();
+  MODEL = await jget("/arm/model");
+  const cellAll = await jget("/arm/cell");
   CELL = cellAll.cell;
   PROXIES = cellAll.proxies || [];
   TOOLCAPS = (CELL.tool && CELL.tool.capsules) || [];
@@ -3962,13 +4356,14 @@ async function main() {
 
   buildCell();
   BASE_OBS = (CELL.obstacles || []).slice();
-  setupCamPlane();
+  if (!SIM_MODE) setupCamPlane();
   await buildRobot();
   buildProxyLines();
   buildJoints();
   initCards();
   padInit();
   await loadConfig();
+  if (SIM_MODE) await teachRefresh();
 
   target = POSES.ready.slice();
   joints = POSES.ready.slice();
@@ -3978,7 +4373,7 @@ async function main() {
 
   const q = new URLSearchParams(location.search);
   const panel = q.get("panel");
-  if (panel && PAGES[panel]) showPage(panel);
+  showPage(panel === "trace" ? "pg1" : (PAGES[panel] ? panel : "pg1"));
   if (q.has("joints")) {
     const arr = q.get("joints").split(",").map(Number);
     if (arr.length === 6 && arr.every(Number.isFinite)) {
@@ -3992,7 +4387,7 @@ async function main() {
   updateEnableUI();
 
   // ?demo=wang：自动画一组多笔轨迹并播放，用来「让模型动起来」
-  if (q.has("demo")) {
+  if (!SIM_MODE && q.has("demo")) {
     setTimeout(() => { padDemo(q.get("demo") || "wang"); }, 600);
   }
   document.querySelectorAll("[data-pose]").forEach(b => b.onclick = () => {
@@ -4010,7 +4405,7 @@ async function main() {
   });
   $("btnCableMark").onclick = async () => {
     try {
-      const j = await (await fetch("/arm/cable/mark", { method: "POST",
+      const j = await (await apiFetch("/arm/cable/mark", { method: "POST",
         headers: { "Content-Type": "application/json" }, body: "{}" })).json();
       if (j.ok) updateCable(j);
       setDockRes("已把当前姿态标记为未缠", "#86efac");
@@ -4030,7 +4425,7 @@ async function main() {
   };
   $("cbCam").onchange = (e) => {
     camOn = e.target.checked;
-    const vis = !!(camOn && SCENE && SCENE.calibrated
+    const vis = !!(!SIM_MODE && camOn && SCENE && SCENE.calibrated
                    && SCENE.camera && SCENE.camera.running);
     if (camPlane) {
       camPlane.visible = vis;
@@ -4040,22 +4435,73 @@ async function main() {
 
   // ---- 执行目标 / 动作台 ----
   $("selTarget").onchange = (e) => { dockTarget = e.target.value; syncDock(); };
-  $("btnDockCheck").onclick = () => checkPath();
+  $("btnDockCheck").onclick = () => {
+    if (dockTarget === "joints") checkPath();
+    else if (dockTarget === "record") dockPreview(false);
+    else if (dockTarget === "action") runArmAction(ACT_NAME, false);
+    else if (PAD.plan?.kind === "text" || (!padStrokeCount() && $("txtHanzi").value.trim())) hanziPlan();
+    else padPlan("preview");
+  };
   $("btnDockPlay").onclick = () => dockPlay();
   $("btnDockHome").onclick = () => padHome();
   $("btnDockReset").onclick = () => padReset();
   $("btnReconnect").onclick = () => armReconnect();
+  function zoomView(multiplier) {
+    const offset = camera.position.clone().sub(controls.target);
+    offset.setLength(Math.max(controls.minDistance, Math.min(controls.maxDistance, offset.length() * multiplier)));
+    camera.position.copy(controls.target).add(offset);
+    controls.update();
+  }
+  $("btnZoomIn").onclick = () => zoomView(0.8);
+  $("btnZoomOut").onclick = () => zoomView(1.25);
+  $("src").onclick = () => { setFollow(!following); if (following) poll(); };
+
   $("btnDockSend").onclick = () => dockRun(false);
   $("btnDockForce").onclick = () => dockRun(true);
 
   // ---- 参数页 ----
-  $("btnParamReload").onclick = () => loadConfig(true);
+  $("btnParamSave").onclick = $("btnTraceParamSave").onclick = async () => {
+    if (paramSaving || !Object.keys(paramDraft).length) return;
+    const submitted = { ...paramDraft };
+    const invalid = Object.entries(submitted).find(([, value]) =>
+      (Array.isArray(value) ? value : [value]).some(v => typeof v === "number" && !Number.isFinite(v)));
+    if (invalid) {
+      const message = "请填写有效数字：" + (PARAMS.find(s => s.key === invalid[0])?.label || invalid[0]);
+      sayChanged($("paramStat"), message);
+      sayChanged($("traceParamStat"), message);
+      return;
+    }
+    paramSaving = true;
+    $("btnParamSave").disabled = $("btnParamReload").disabled = true;
+    try {
+      if (await pushParams(submitted)) {
+        for (const key of Object.keys(submitted)) {
+          if (paramDraft[key] === submitted[key]) delete paramDraft[key];
+        }
+        applyConfig(PARAM_VALUES);
+      }
+    } finally {
+      paramSaving = false;
+      $("btnParamSave").disabled = $("btnTraceParamSave").disabled = !Object.keys(paramDraft).length;
+      $("btnParamReload").disabled = $("btnTraceParamReload").disabled = false;
+      sayChanged($("traceParamStat"), $("btnTraceParamSave").disabled ? "已保存并读回" : "有未保存修改");
+      if (Object.keys(paramDraft).length) sayChanged($("paramStat"), "有未保存修改");
+    }
+  };
+  $("btnParamReload").onclick = $("btnTraceParamReload").onclick = () => {
+    if (paramSaving) return;
+    paramDraft = {};
+    $("btnParamSave").disabled = $("btnTraceParamSave").disabled = true;
+    sayChanged($("traceParamStat"), "已放弃未保存修改");
+    if (PARAM_VALUES) applyConfig(PARAM_VALUES);
+    loadConfig(true);
+  };
 
   // ---- 录制页 ----
   $("btnRecStart").onclick = async () => {
     const j = await recCall("/arm/record/start",
       { speed: Math.max(1, Math.min(100, Number($("enSpeed").value) || 20)) });
-    if (j) { $("recStat").textContent = "录制中"; $("recStat").style.color = "#86efac"; }
+    if (j?.ok) { $("recStat").textContent = "录制中"; $("recStat").style.color = "#86efac"; }
   };
   $("btnRecCap").onclick = async () => {
     const j = await recCall("/arm/record/capture", {
@@ -4105,6 +4551,12 @@ async function main() {
     syncDock();
   };
 
+  if (SIM_MODE) {
+    if (!simSession) throw new Error(simIssue);
+    simLoading = false;
+    simTransition = "";
+    renderSource(); updateEnableUI(); syncDock();
+  }
   requestAnimationFrame(tick);
   poll();
   setInterval(poll, 150);
@@ -4113,15 +4565,17 @@ async function main() {
   recLoadStore();
   pollScene();
   setInterval(pollScene, 400);
-  setInterval(pollCamFrame, 450);
+  setInterval(teachLive, 300);
+  if (!SIM_MODE) setInterval(pollCamFrame, 450);
 
   // 当场应用手型（拳握 = 握笔）：发给总线上的手。仿真手直接闭合，
   // 3D 里拳头收拢、笔杆亮出来（显隐在 updateHand 里跟卷曲度绑死）。
   // 注意：真手接上来（--bus can）之后这个按钮会动真手，按之前想清楚。
   const applyHand = async (name) => {
     const el = $("handApplyStat");
+    if (!await askReal("灵巧手将改变手型，确认手指周围无人或异物？", "handApplyStat", { hand: true, arm: false })) return;
     try {
-      const j = await (await fetch("/action", {
+      const j = await (await apiFetch("/action", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ name }),
       })).json();
@@ -4135,15 +4589,18 @@ async function main() {
 
 async function loadConfig(announce) {
   try {
-    const j = await (await fetch("/arm/trace/config")).json();
-    if (!j.ok) return;
+    const j = await jget("/arm/trace/config");
+    if (!j.ok) throw new Error(j.error || "未读取到工作台配置");
     applyConfig(j);
     if (announce) {
       $("paramStat").textContent = "已重读";
       $("paramStat").style.color = "#86efac";
       setTimeout(() => { $("paramStat").textContent = "已同步"; $("paramStat").style.color = ""; }, 1600);
     }
-  } catch (e) { /* 服务没起来 */ }
+  } catch (e) {
+    if (SIM_MODE && simLoading) throw e;
+    if (announce) $("paramStat").textContent = "重读失败：" + e.message;
+  }
 }
 
 // ---------------------------------------------------------------- 动作台：三路汇一
@@ -4153,7 +4610,8 @@ let ACT_PREVIEW = false;
 async function dockPlay() {
   if (dockBusy) return;
   if (dockTarget === "trace") {
-    if (!PAD.steps) { await padPlan("preview"); }
+    if (!PAD.steps && padStrokeCount()) await padPlan("preview");
+    else if (!PAD.steps && $("txtHanzi").value.trim()) await hanziPlan();
     if (PAD.steps && PAD.steps.length) startPadPlayback();
     return;
   }
@@ -4171,44 +4629,40 @@ async function dockPlay() {
 }
 
 async function dockPreview(animate) {
-  if (dockTarget === "record") {
-    const j = await recCall("/arm/record/plan", {});
-    if (!j) return;
-    if (!j.ok) {
-      setDockRes("规划失败：" + (j.issues || []).filter(i => i.level === "error")
-        .map(i => i.message).join("；"), "#fca5a5");
-      setStep(1);
-      return;
-    }
-    REC.previewed = true;
-    setStep(2);
-    const steps = j.steps.map(s => ({ joints: s.joints, label: s.label, hold_ms: s.hold_ms }));
-    if (animate && !live) animateArmSteps(steps, 200);
-    setDockRes("已规划 " + steps.length + " 段 · 合计 " + j.est_deg + "°", "#86efac");
-    setDockProg(1);
-    syncDock();
-    return;
-  }
-  if (dockTarget === "action") {
-    await runArmAction(ACT_NAME);
-  }
+  if (dockTarget !== "record" || !REC.name) return;
+  const name = REC.name, startedStop = stopVersion;
+  REC.previewed = false;
+  const j = await recCall("/arm/record/play", { name, apply: false });
+  if (!j || REC.name !== name || stopVersion !== startedStop) return;
+  if (!j.ok) { setDockRes("预览失败：" + (j.error || "无法生成计划"), "#fca5a5"); return; }
+  REC.previewed = true; setStep(2);
+  if (animate) animateArmSteps(j.steps, 200);
+  setDockRes("模型预览 · " + j.steps.length + " 段（设备未动）", "#86efac");
+  setDockProg(1); syncDock();
 }
 
 async function dockRun(force) {
-  if (dockBusy) return;
+  const why = dockReadiness(force);
+  if (why) { reportTargetIssue(why); return; }
   if (dockTarget === "trace") { dockBusy = true; try { await padSend(force); } finally { dockBusy = false; syncDock(); } return; }
   if (dockTarget === "record") {
     if (!REC.name) { setDockRes("先选一条录制的动作", "#fbbf24"); return; }
-    if (!confirm("真机会按录制好的动作走一遍，确认工作空间里没有人？")) return;
+    const name = REC.name;
+    if (!await askReal(force ? "强制执行会放宽碰撞和视觉检查，确认工作区无人？"
+      : "机械臂将重放选定的录制动作，确认工作区无人？", "recMsg", { enabled: true, force })) return;
+    if (name !== REC.name || dockBusy) return;
+    const startedStop = stopVersion;
+    REC.previewed = false;
     dockBusy = true; setStep(3);
     try {
-      const j = await (await fetch("/arm/record/play", {
+      const j = await (await apiFetch("/arm/record/play", {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: REC.name, apply: true, force: !!force,
+        body: JSON.stringify({ name, apply: true, force: !!force,
           speed: Number($("enSpeed").value) || 20 }),
       })).json();
-      if (j.ok) {
-        setStep(4);
+      if (startedStop !== stopVersion) return;
+      if (j.ok && j.moved) {
+        setStep(j.complete === true || j.arrived === true ? 4 : 3);
         setDockRes("已回放 " + (j.steps_done || []).length + "/" + j.steps.length + " 段"
           + (j.min_clearance_mm != null ? " · 最小 " + j.min_clearance_mm + " mm" : ""), "#86efac");
         setDockProg(1);
@@ -4216,16 +4670,27 @@ async function dockRun(force) {
         setDockRes("未执行：" + (j.error || j.reason || ""), "#fca5a5");
       }
       poll();
-    } finally { dockBusy = false; syncDock(); }
+    } catch (e) { if (startedStop === stopVersion) setDockRes("执行结果未知：" + e.message, "#fca5a5"); }
+    finally { dockBusy = false; syncDock(); }
     return;
   }
-  if (dockTarget === "action") { await runArmAction(ACT_NAME); return; }
-  await sendToRobot(force);
+  dockBusy = true; syncDock();
+  try {
+    if (dockTarget === "action") await runArmAction(ACT_NAME, true);
+    else await sendToRobot(force);
+  } finally { dockBusy = false; syncDock(); }
 }
 
 
+$("btnArmStop").onclick = stopArmMotion;
 main().catch(err => {
-  $("readout").textContent = "启动失败：" + (err && err.message || err);
+  if (SIM_MODE) {
+    const reason = simIssue || "拟真工作台初始化失败：" + (err?.message || err);
+    simLoading = false;
+    simTransition = "";
+    invalidateSim(reason);
+    $("readout").textContent = reason;
+  } else $("readout").textContent = "启动失败：" + (err && err.message || err);
 });
 </script>
 </body>

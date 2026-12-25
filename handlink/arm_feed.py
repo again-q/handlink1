@@ -153,7 +153,7 @@ def describe(frame: Dict[str, object]) -> Dict[str, object]:
     }
 
 
-def carve(buf: bytes) -> tuple:
+def carve(buf: bytes, *, raw_frames: Optional[List[bytes]] = None) -> tuple:
     """从字节流里切出完整的帧，返回 ``(帧列表, 剩下的半包, 丢掉的字节数)``。
 
     连上 30004 时可能正好接在某一包中间，所以先看头两个字节是不是 1440，
@@ -177,6 +177,8 @@ def carve(buf: bytes) -> tuple:
             skipped += 1
             continue
         frames.append(frame)
+        if raw_frames is not None:
+            raw_frames.append(bytes(packet))
     return frames, buf, skipped
 
 
@@ -198,6 +200,15 @@ class Feed:
         self.frames = 0
         self.bad_frames = 0
         self.last_error: Optional[str] = None
+        self.observer = None  # 只做非阻塞入队；不能在反馈线程写盘。
+        self._opened_once = False
+
+    def _event(self, kind: str, **fields) -> None:
+        try:
+            if self.observer is not None:
+                self.observer.event(kind, ip=self.ip, port=self.port, **fields)
+        except Exception:
+            pass  # 记录器故障不能中断反馈。
 
     # -- 生命周期 ---------------------------------------------------------
     def open(self) -> "Feed":
@@ -206,10 +217,13 @@ class Feed:
         try:
             sock = socket.create_connection((self.ip, self.port), timeout=self.timeout)
         except OSError as exc:
+            self._event("feed.connect_error", error=str(exc))
             raise FeedbackError(f"连不上反馈口 {self.ip}:{self.port}（{exc}）") from exc
         sock.settimeout(0.5)
         self._sock = sock
         self._stop.clear()
+        self._event("feed.reconnected" if self._opened_once else "feed.connected")
+        self._opened_once = True
         self._thread = threading.Thread(target=self._loop, name="arm-feed", daemon=True)
         self._thread.start()
         return self
@@ -242,14 +256,18 @@ class Feed:
                 continue
             except OSError as exc:
                 self.last_error = str(exc)
+                self._event("feed.disconnected", error=self.last_error)
                 return
             if not chunk:
                 self.last_error = "对端关闭"
+                self._event("feed.disconnected", error=self.last_error)
                 return
             buf += chunk
             # 对齐：MessageSize 必须是 1440，TestValue 必须等于手册里的魔数
+            observer = self.observer
+            raw_frames = [] if observer is not None else None
             try:
-                frames, buf, skipped = carve(buf)
+                frames, buf, skipped = carve(buf, raw_frames=raw_frames)
             except FeedbackError as exc:
                 self.bad_frames += 1
                 self.last_error = str(exc)
@@ -263,6 +281,12 @@ class Feed:
                     if not self._first_at:
                         self._first_at = self._frame_at
                     self.frames += 1
+            if raw_frames:
+                for raw in raw_frames:
+                    try:
+                        observer.frame(raw)
+                    except Exception:
+                        pass  # 一帧记录失败也要继续收包、继续尝试后续帧。
 
     # -- 读取 -------------------------------------------------------------
     def wait_frame(self, timeout: float = 3.0) -> Dict[str, object]:

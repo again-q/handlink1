@@ -36,6 +36,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from . import kin, spec
+from .config_scope import scoped_path
 
 # ---------------------------------------------------------------- 常量
 
@@ -59,10 +60,15 @@ UPRIGHT_TOL_DEG = 5.0
 ENV_PATH = "HANDLINK_PEN"
 
 
-def grip_path() -> Path:
-    """笔模型文件在哪：HANDLINK_PEN 或包内 config/pen.json。"""
+def grip_path(path: Optional[Path] = None) -> Path:
+    """笔模型文件：拟真隔离目录，或 HANDLINK_PEN / 包内配置。"""
     import os
 
+    isolated = scoped_path("pen.json", atomic=True)
+    if isolated is not None:
+        return isolated
+    if path is not None:
+        return Path(path)
     env = os.environ.get(ENV_PATH)
     if env:
         return Path(env)
@@ -163,7 +169,7 @@ def _stamp() -> str:
 
 def load(path: Optional[Path] = None) -> PenGrip:
     """读笔模型；文件不在 / 坏了就返回 DEFAULT_GRIP。"""
-    target = Path(path) if path is not None else grip_path()
+    target = grip_path(path)
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -195,7 +201,7 @@ def load(path: Optional[Path] = None) -> PenGrip:
 
 def save(grip: PenGrip, path: Optional[Path] = None) -> Path:
     """写笔模型。写盘失败**不抛**——标定结果仍然在返回值里，用户能先看再做决定。"""
-    target = Path(path) if path is not None else grip_path()
+    target = grip_path(path)
     payload = {
         "tip_tool": [round(float(v), 3) for v in grip.tip_tool],
         "axis": ([round(float(v), 6) for v in grip.axis]

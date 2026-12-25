@@ -123,6 +123,10 @@ def cmd_track(args: argparse.Namespace) -> int:
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    if getattr(args, "sim_arm", False) and (getattr(args, "bus_name", "sim") == "can"
+                                             or getattr(args, "arm", None)
+                                             or getattr(args, "glove", False)):
+        raise SystemExit("--sim-arm 不能与 --bus can、--arm 或 --glove 同用")
     if getattr(args, "bus_name", "sim") == "can":
         from .canbus import CanBus
 
@@ -131,8 +135,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
         hand_bus.open()
     else:
         hand_bus = bus_mod.open_sim()
-    app = service.App(hand_bus, root=args.root, points_dir=args.points_dir,
-                      physics_sim=bool(getattr(args, "sim_physics", False)))
+    physics = bool(getattr(args, "sim_physics", False))
+    app = (service.App.pure_sim(hand_bus, physics_sim=physics) if getattr(args, "sim_arm", False)
+           else service.App(hand_bus, root=args.root, points_dir=args.points_dir, physics_sim=physics))
     arm_ip = getattr(args, "arm", None)
     if getattr(args, "sim_arm", False):
         # 虚拟 Nova 5：真 29999 + 30004，端口由系统分配，不和真机抢
@@ -149,6 +154,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     print(f"演示页:   http://{args.host}:{args.port}/demo", flush=True)
     print(f"三维臂:   http://{args.host}:{args.port}/arm3d", flush=True)
     print(f"摄像头页: http://{args.host}:{args.port}/camera", flush=True)
+    print(f"拟真环境: http://{args.host}:{args.port}/sim "
+          f"（常驻虚拟 Nova 5，随时进，不用 --sim-arm）", flush=True)
     if getattr(args, "glove", False):
         band = {}
         for item in str(getattr(args, "glove_deadband", "") or "").split(","):

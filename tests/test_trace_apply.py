@@ -1,6 +1,9 @@
 """下发顺序：归位 → 起点 → 逐点 MovL（不连真机，用假臂记录调用）。"""
 from __future__ import annotations
 
+import contextlib
+import dataclasses
+import math
 import unittest
 from unittest import mock
 
@@ -29,6 +32,7 @@ class FakeRobot:
 
     def move_joints(self, q, wait=True, timeout=20.0):
         FakeRobot.calls.append(("move_joints", [round(float(v), 3) for v in q]))
+        return {"arrived": wait}
 
     def move_l(self, pose, wait=True, timeout=30.0):
         FakeRobot.calls.append(("move_l", [round(float(v), 3) for v in pose]))
@@ -88,6 +92,76 @@ class TestTraceHoming(unittest.TestCase):
                                             "pose": [300.0, -300.0, 300.0, 180.0, 0.0, 0.0]}),
             mock.patch.object(arm_mod, "DobotArm", FakeRobot),
         ]
+
+    def test_gate_changed_branch_is_not_dispatched(self):
+        cfg = dataclasses.replace(self.cfg, home_enabled=True)
+        seen = 0
+
+        def changed(cur, target, **kwargs):
+            nonlocal seen
+            seen += 1
+            planned = list(target)
+            if seen == 2:
+                planned[5] += 360
+            return planned, {}
+
+        with contextlib.ExitStack() as stack:
+            patches = self._patches()
+            patches[2] = mock.patch.object(self.app, "_arm_gate", side_effect=changed)
+            for patch in patches:
+                stack.enter_context(patch)
+            result = self.app.arm_trace(self.pts, cfg=cfg, apply=True)
+        self.assertFalse(result["ok"], result)
+        self.assertIn("调整了关节分支", result["reason"])
+        self.assertEqual(FakeRobot.calls, [])
+
+    def test_failed_or_outside_samples_are_preview_only(self):
+        plan = trace2d.trace_strokes_to_joints([self.pts], self.cfg)
+        for field in ("failed", "outside_region"):
+            with self.subTest(field=field), \
+                    mock.patch.object(trace2d, "trace_strokes_to_joints", return_value={
+                        **plan, "report": {**plan["report"], field: 1}}), \
+                    mock.patch.object(self.app, "_robot") as robot:
+                preview = self.app.arm_trace(self.pts, cfg=self.cfg)
+                self.assertTrue(preview["ok"])
+                result = self.app.arm_trace(self.pts, cfg=self.cfg, apply=True)
+                self.assertFalse(result["ok"])
+                self.assertIn("只能预览", result["reason"])
+                self.assertFalse(result["moved"])
+                robot.assert_not_called()
+
+    def test_writing_cannot_bypass_safety_gate(self):
+        with mock.patch.object(self.app, "_robot") as robot:
+            result = self.app.arm_trace(self.pts, cfg=self.cfg, apply=True, force=True)
+        self.assertFalse(result["ok"])
+        self.assertFalse(result["moved"])
+        self.assertIn("不允许跳过安全检查", result["error"])
+        robot.assert_not_called()
+
+    def test_stop_with_stale_feedback_blocks_further_writes(self):
+        writes = []
+        online = True
+
+        def first_write(pose, cp):
+            nonlocal online
+            writes.append(cp)
+            online = False
+            stopped = self.app.arm_stop()
+            self.assertTrue(stopped["fence_accepted"])
+            self.assertFalse(stopped["stop_ack"])
+            self.assertFalse(stopped["stopped_confirmed"])
+            return 1
+
+        with contextlib.ExitStack() as stack:
+            for patch in self._patches()[1:]:
+                stack.enter_context(patch)
+            stack.enter_context(mock.patch.object(self.app, "_arm_live", side_effect=lambda: online))
+            stack.enter_context(mock.patch.object(FakeRobot, "movl_cp", side_effect=first_write))
+            result = self.app.arm_trace(self.pts, cfg=self.cfg, apply=True)
+
+        self.assertFalse(result["ok"], result)
+        self.assertTrue(result["cancelled"], result)
+        self.assertEqual(len(writes), 1)
 
     def test_approaches_start_without_going_home(self):
         """默认不再绕固定归位位姿：抬到安全高度 → 移到起点上方 → 落到起点。
@@ -201,6 +275,36 @@ class TestTraceHoming(unittest.TestCase):
                          len(moves) - 1)          # 最后一个是 close
         self.assertEqual(set(moves), {"move_l", "close"})
 
+    def test_failed_pre_write_arrival_aborts_at_each_stage(self):
+        for home, fail_at, label in ((True, 1, "归位"),
+                                     (False, 1, "抬到安全高度"),
+                                     (False, 2, "移到起点上方"),
+                                     (False, 3, "轨迹起点")):
+            with self.subTest(stage=label):
+                FakeRobot.calls.clear()
+                cfg = dataclasses.replace(self.cfg, home_enabled=home)
+                results = iter([True] * (fail_at - 1) + [False])
+
+                def move(q, *, wait, timeout):
+                    self.assertTrue(wait)
+                    return {"ok": True, "arrived": next(results, True)}
+
+                with contextlib.ExitStack() as stack:
+                    for p in self._patches():
+                        stack.enter_context(p)
+                    moves = stack.enter_context(mock.patch.object(
+                        FakeRobot, "move_joints", side_effect=move))
+                    out = self.app.arm_trace(self.pts, cfg=cfg, apply=True)
+                self.assertFalse(out["ok"], out)
+                self.assertIsNone(out["moved"])
+                self.assertEqual(out["motion_status"], "partial_or_unknown")
+                self.assertFalse(out.get("homed"))
+                self.assertEqual(out["steps_done"], 0)
+                self.assertIn(label, out["error"])
+                self.assertEqual(moves.call_count, fail_at)
+                self.assertEqual([c[0] for c in FakeRobot.calls],
+                                 ["connect", "speed", "stop", "close"])
+
     def test_preview_never_touches_robot(self):
         patches = self._patches()
         for p in patches:
@@ -224,11 +328,12 @@ class TestTraceHoming(unittest.TestCase):
         seen = []
         orig = self.app.hand_home
 
-        def spy(pose_name=None):
+        def spy(pose_name=None, **kwargs):
             seen.append((pose_name, len(FakeRobot.calls)))
-            return orig(pose_name)
+            return orig(pose_name, **kwargs)
 
-        patches = self._patches() + [mock.patch.object(self.app, "hand_home", side_effect=spy)]
+        patches = self._patches() + [mock.patch.object(self.app, "hand_home", side_effect=spy),
+                                     mock.patch.object(service.poses_mod, "wait_pose", return_value=True)]
         for p in patches:
             p.start()
         try:
@@ -243,6 +348,19 @@ class TestTraceHoming(unittest.TestCase):
         # 手归位发生在接近段之后：调用序列里已经有 move_l（抬升/平移）
         kinds_before = [c[0] for c in FakeRobot.calls[:seen[0][1]]]
         self.assertGreaterEqual(kinds_before.count("move_joints"), 1)
+
+    def test_hand_timeout_blocks_first_writing_point(self):
+        cfg = dataclasses.replace(self.cfg, hand_home_enabled=True, home_enabled=True)
+        with contextlib.ExitStack() as stack:
+            for patch in self._patches():
+                stack.enter_context(patch)
+            stack.enter_context(mock.patch.object(service.poses_mod, "wait_pose", return_value=False))
+            out = self.app.arm_trace(self.pts, cfg=cfg, apply=True)
+        self.assertFalse(out["ok"], out)
+        self.assertIn("未确认到位", out["error"])
+        self.assertEqual(out["steps_done"], 0)
+        self.assertEqual(sum(c[0] == "move_joints" for c in FakeRobot.calls), 1)
+        self.assertFalse(FakeRobot.cps or FakeRobot.radii)
 
     def test_hand_home_can_be_disabled(self):
         import dataclasses
@@ -317,12 +435,8 @@ class TestTraceHoming(unittest.TestCase):
         self.assertEqual(kinds[:3], ["connect", "speed", "move_joints"])
         self.assertAlmostEqual(FakeRobot.calls[2][1][5], 2.109, places=2)
 
-    def test_throttle_failure_does_not_cut_the_stroke(self):
-        """限流只是一条状态查询。它坏了也不能把已经发了一半的笔画掐断：
-
-        2026-11-25 真机现场，``current_cmd_id()`` 因为常量没定义抛 AttributeError，
-        第 40 点之后整条轨迹变成「未执行」，臂被 Stop() 硬停在半路。
-        """
+    def test_throttle_failure_blocks_further_dispatch(self):
+        """队列状态不可确认时不能继续积压，也不能报告完整执行。"""
 
         class BlindRobot(FakeRobot):
             def current_cmd_id(self):
@@ -339,10 +453,12 @@ class TestTraceHoming(unittest.TestCase):
         finally:
             for p in patches:
                 p.stop()
-        self.assertTrue(out["ok"], out)
-        self.assertTrue(out["moved"])
-        self.assertEqual(out["dispatch"]["throttle"], "off(AttributeError)")
-        # 所有点都发出去了，一条没少（steps_done 含起点那一条 move_l）
+        self.assertFalse(out["ok"], out)
+        self.assertIsNone(out["moved"])
+        self.assertEqual(out["motion_status"], "partial_or_unknown")
+        self.assertIn("无法确认队列状态", out["error"])
+        self.assertEqual(out["steps_done"], 5)
+        # steps_done 含起点的 MovJ。
         self.assertEqual(len(FakeRobot.cps) + len(FakeRobot.radii),
                          out["steps_done"] - 1)
 
@@ -413,6 +529,46 @@ class TestMultiStrokeDispatch(unittest.TestCase):
         self.assertAlmostEqual(zs[i_lift], self.cfg.paper_z + self.cfg.pen_lift_mm, places=2)
         self.assertEqual(kinds[i_lift + 1] in ("travel", "down") or kinds[i_lift + 1] == "write", True)
 
+    def test_multistroke_blend_commands_respect_pen_boundaries(self):
+        for radius in (0.0, self.cfg.blend_r_mm):
+            with self.subTest(radius=radius):
+                self.setUp()
+                self.cfg = dataclasses.replace(self.cfg, blend_r_mm=radius, smooth_cp=37)
+                sent = []
+
+                def record_cp(pose, cp):
+                    sent.append(("cp", cp))
+                    return len(sent)
+
+                def record_r(pose, r, accel):
+                    sent.append(("r", r))
+                    return len(sent)
+
+                with (mock.patch.object(FakeRobot, "movl_cp", side_effect=record_cp),
+                      mock.patch.object(FakeRobot, "movl_r", side_effect=record_r),
+                      mock.patch.object(FakeRobot, "current_cmd_id", side_effect=lambda: len(sent))):
+                    out = self._run(strokes=[self.A, self.B])
+                self.assertTrue(out["ok"], out)
+                kinds = out["kinds"]
+                boundary = {i for i in range(1, len(kinds))
+                            if kinds[i - 1:i + 2] != [trace2d.KIND_WRITE] * 3}
+                self.assertEqual(len(sent), len(kinds) - 1)
+                self.assertIn(kinds.index("lift") - 1, boundary)
+                self.assertIn(kinds.index("down") + 1, boundary)
+                for i, command in enumerate(sent, 1):
+                    if i in boundary:
+                        self.assertEqual(command, ("cp", 0), (i, kinds[i]))
+                    elif radius:
+                        self.assertEqual(command[0], "r", (i, kinds[i]))
+                        self.assertGreater(command[1], 0)
+                        self.assertIsInstance(command[1], int)
+                        points = out["paper_points"]
+                        limit = 0.45 * min(math.dist(points[i-1], points[i]), math.dist(points[i], points[i+1]))
+                        self.assertLessEqual(command[1], limit + 0.01)
+                    else:
+                        self.assertEqual(command, ("cp", 37), (i, kinds[i]))
+                self.assertEqual(out["dispatch"]["stops"], len(boundary))
+
     def test_both_strokes_go_out(self):
         out = self._run(strokes=[self.A, self.B])
         self.assertTrue(out["ok"], out)
@@ -425,7 +581,7 @@ class TestMultiStrokeDispatch(unittest.TestCase):
         gates = []
 
         def spy(cur, tgt, force=False, unwind=False):
-            gates.append(list(tgt))
+            gates.append((list(cur), list(tgt)))
             return list(tgt), {}
 
         patches = self._patches()
@@ -439,12 +595,16 @@ class TestMultiStrokeDispatch(unittest.TestCase):
             for p in patches:
                 p.stop()
         self.assertTrue(out["ok"], out)
-        self.assertGreaterEqual(len(out["gates"]), 2)
+        self.assertEqual(len(out["gates"]), len(out["steps"]))
         # 闸门里既有接近段，也有两笔各自的抬-移-落
         kinds = [g["kind"] for g in out["gates"]]
         self.assertIn("lift", kinds)
         self.assertIn("down", kinds)
         self.assertIn("write", kinds)
+        lift = next(g for g in out["gates"] if g["kind"] == "lift")
+        gate_call = gates[len(gates) - len(out["gates"]) + out["gates"].index(lift)]
+        self.assertEqual([round(v, 3) for v in gate_call[0]],
+                         out["steps"][lift["point"] - 1]["joints"])
 
     def test_reset_clears_twist_and_reports_delta(self):
         """重置：回基准位姿 + 扭转清零 + 报实测偏差。"""
@@ -452,7 +612,8 @@ class TestMultiStrokeDispatch(unittest.TestCase):
         for p in patches:
             p.start()
         try:
-            out = self.app.arm_reset(apply=True, pose_name="fist")
+            with mock.patch.object(service.poses_mod, "wait_pose", return_value=True):
+                out = self.app.arm_reset(apply=True, pose_name="fist")
         finally:
             for p in patches:
                 p.stop()
@@ -467,7 +628,13 @@ class TestMultiStrokeDispatch(unittest.TestCase):
 
     def test_reset_preview_moves_nothing(self):
         FakeRobot.calls = []
-        out = self.app.arm_reset(apply=False, pose_name="fist")
+        self.app._arm_stop.set()
+        with mock.patch.object(self.app, "hand_home") as hand, \
+                mock.patch.object(self.app.cable, "mark") as mark:
+            out = self.app.arm_reset(apply=False, pose_name="fist")
+        hand.assert_not_called()
+        mark.assert_not_called()
+        self.assertTrue(self.app._arm_stop.is_set())
         self.assertTrue(out["ok"], out)
         self.assertFalse(out["moved"])
         self.assertEqual(FakeRobot.calls, [])

@@ -63,22 +63,41 @@
   .danger .num{background:#3a1b24;color:var(--err)}
   .done-all{opacity:.62}
   footer{max-width:1080px;margin:0 auto;padding:0 20px 40px;color:var(--dim);font-size:12.5px}
-  @media print{header{position:static} details{break-inside:avoid} .cp{display:none}}
+  .task-nav{display:flex;flex-wrap:wrap;gap:4px 12px;max-width:1080px;margin:0 auto 12px}
+   .task-nav a{padding:5px 0;text-underline-offset:4px}
+   .task-nav [aria-current]{color:var(--txt);font-weight:700}
+   :focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+   .practice{padding:12px 14px;border-left:3px solid var(--violet);background:var(--panel)}
+   @media(max-width:680px){
+     header{position:static;padding-inline:14px}
+     .hrow,summary{flex-wrap:wrap}
+     .hrow h1{width:100%}
+     .hrow .bar{min-width:60px}
+     main{padding-inline:14px}
+     .body{padding-inline:14px;overflow:auto}
+   }
+   @media(prefers-reduced-motion:reduce){.bar>i{transition:none}}
+   @media print{header{position:static} details{break-inside:avoid} .cp,.task-nav{display:none}}
 </style>
 </head>
 <body>
 <header>
+  <nav class="task-nav" aria-label="工作台导航">
+    <a href="/sim">开始练习</a><a href="/demo">灵巧手</a><a href="/arm3d">机械臂</a>
+    <a href="/camera">摄像头</a><a href="/vision">视觉标定</a><a href="/plan" aria-current="page">上手指南</a>
+  </nav>
   <div class="hrow">
-    <h1>拿到机械手之后干什么</h1>
-    <span class="sub">LG-603 灵巧手 · 全流程</span>
-    <div class="bar"><i id="globalBar"></i></div>
-    <span class="pct" id="globalPct">0%</span>
+    <h1>机械手上手指南</h1>
+    <span class="sub">现场准备清单</span>
+    <div class="bar" aria-hidden="true"><i id="globalBar"></i></div>
+    <span class="pct" id="globalPct" role="status" aria-label="清单进度">0%</span>
     <button class="ghost" onclick="nextStep()">下一个未完成 ↓</button>
     <button class="ghost" onclick="resetAll()">清空进度</button>
   </div>
 </header>
 
 <main>
+  <p class="practice"><strong>设备还没接上？</strong> 可先去<a href="/sim">拟真工作台</a>了解操作流程，不需要现场硬件。</p>
   <div class="lead">
     从开箱到展台，八步。前六步只用手就能做完，第七步才上机械臂。
     <b>勾选会存在本机浏览器里</b>，换电脑不同步。
@@ -307,21 +326,32 @@ python demo/rps.py --server<button class="cp" onclick="copyPre(this)">复制</bu
   <footer>
     配套工具：<code>python -m handlink</code>（点位/动作/录制/HTTP）·
     演示页 <code>/demo</code> · 方案 <code>社团演示方案.md</code>。
-    本页进度只存在这台电脑的浏览器里。
+    <span id="planStorage" role="status">本页进度只保存在此浏览器，不代表设备状态。</span>
   </footer>
 </main>
 
 <script>
 const KEY = "handlink-plan-v1";
 const boxes = Array.from(document.querySelectorAll('input[type=checkbox]'));
-const saved = JSON.parse(localStorage.getItem(KEY) || "{}");
+let saved = {};
+let storageAvailable = true;
+function storageError(){
+  storageAvailable = false;
+  document.getElementById("planStorage").textContent = "浏览器存储不可用，勾选仅在当前页面有效。";
+}
+try {
+  const parsed = JSON.parse(localStorage.getItem(KEY) || "{}");
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) saved = parsed;
+} catch (_) { storageError(); }
 
 for (const b of boxes){
   b.checked = !!saved[b.id];
   b.addEventListener('change', () => {
-    const s = JSON.parse(localStorage.getItem(KEY) || "{}");
-    if (b.checked) s[b.id] = 1; else delete s[b.id];
-    localStorage.setItem(KEY, JSON.stringify(s));
+    if (b.checked) saved[b.id] = 1; else delete saved[b.id];
+    if (storageAvailable) {
+      try { localStorage.setItem(KEY, JSON.stringify(saved)); }
+      catch (_) { storageError(); }
+    }
     refresh();
   });
 }
@@ -356,16 +386,27 @@ function nextStep(){
 
 function resetAll(){
   if (!confirm("清空所有勾选？")) return;
-  localStorage.removeItem(KEY);
+  saved = {};
+  if (storageAvailable) {
+    try { localStorage.removeItem(KEY); } catch (_) { storageError(); }
+  }
   boxes.forEach(b => b.checked = false);
   refresh();
 }
 
 function copyPre(btn){
   const text = btn.parentElement.innerText.replace("复制", "").trim();
+  const selectText = () => {
+    const range = document.createRange();
+    range.selectNodeContents(btn.parentElement);
+    const selection = window.getSelection();
+    selection.removeAllRanges(); selection.addRange(range);
+    btn.textContent = "已选中，请手动复制";
+  };
+  if (!navigator.clipboard?.writeText) { selectText(); return; }
   navigator.clipboard.writeText(text).then(
     () => { btn.textContent = "已复制"; setTimeout(() => btn.textContent = "复制", 1200); },
-    () => { btn.textContent = "复制失败"; setTimeout(() => btn.textContent = "复制", 1200); }
+    selectText
   );
 }
 
